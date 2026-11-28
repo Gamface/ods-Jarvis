@@ -339,7 +339,7 @@ def studio_convert_file(path: str, to: str, title: str | None = None) -> str:
 def studio_upscale_image(image: str, model: str = "RealESRGAN-x4plus", title: str | None = None) -> str:
     """Make a picture 4x larger and sharper with Real-ESRGAN (Lemonade), e.g. 896x1200 ->
     3584x4800. Use it before PRINT: a paperback cover needs about 300 dpi (5.5x8.5 in needs at
-    least 1725x2625 px), and book_build warns when a cover is below that. model:
+    least 1688x2625 px for the front with bleed), and book_build warns when a cover is below that. model:
     RealESRGAN-x4plus (photos, realistic art) or RealESRGAN-x4plus-anime (drawn/cartoon art).
     Takes from seconds to a few minutes; saves a new PNG in ~/Music/Jarvis/images."""
     from studio import images
@@ -758,7 +758,7 @@ def book_listing(title: str, description: str | None = None, keywords: list | st
                                  ebook_price, paperback_price)
     L = b["listing"]
     from studio.books.kdp import price_notes
-    money = price_notes(L, (b.get("built") or {}).get("pages"), b.get("paper", "white"))
+    money = price_notes(L, (b.get("built") or {}).get("pages"), b.get("paper", "white"), b.get("trim"))
     return (f"Listing saved: {len(L.get('description', ''))} character description, "
             f"{len(L.get('keywords', []))} keywords, {len(L.get('categories', []))} categories."
             + ("\n" + "\n".join(money) if money else "")
