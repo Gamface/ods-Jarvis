@@ -131,6 +131,9 @@ def clean_listing(listing: dict, description=None, keywords=None, categories=Non
         d = description.replace("\\n", "\n").strip()
         if "<" not in d:  # plain text: paragraphs -> <p>
             d = "".join(f"<p>{html.escape(p.strip())}</p>" for p in re.split(r"\n\s*\n", d) if p.strip())
+        elif not re.search(r"<\s*(p|br|ul|ol|h[4-6])\b", d, re.I):
+            # inline tags only (e.g. a <b> hook): KDP ignores blank lines in HTML, so keep the paragraphs
+            d = "".join(f"<p>{p.strip()}</p>" for p in re.split(r"\n\s*\n", d) if p.strip())
         d = _clean_html(d)
         if len(d) > 4000:
             notes.append(f"Description was {len(d)} characters; KDP allows 4000, so it was cut.")
