@@ -79,8 +79,8 @@ def _post(kind: str, bg: Path, mock: Path, tagline: str, cta: str, colors: list,
         box = (round(W * 0.08), round(H * 0.20), round(W * 0.84), round(H * 0.58))
         tx, ty, tw, anchor = W // 2, round(H * 0.08), round(W * 0.84), "middle"
     else:
-        box = (round(W * 0.10), round(H * 0.04), round(W * 0.80), round(H * 0.66))
-        tx, ty, tw, anchor = W // 2, round(H * 0.79), round(W * 0.86), "middle"
+        box = (round(W * 0.06), round(H * 0.03), round(W * 0.88), round(H * 0.70))
+        tx, ty, tw, anchor = W // 2, round(H * 0.81), round(W * 0.88), "middle"
     scale = min(box[2] / mw, box[3] / mh)
     iw, ih = mw * scale, mh * scale
     ix, iy = box[0] + (box[2] - iw) / 2, box[1] + (box[3] - ih) / 2
@@ -88,7 +88,7 @@ def _post(kind: str, bg: Path, mock: Path, tagline: str, cta: str, colors: list,
     lines = _wrap(tagline, ts, tw) if tagline else []
     if kind == "square" and len(lines) > 2:
         ts, lines = 40, _wrap(tagline, 40, tw)[:3]
-    cs = round(ts * 0.52)
+    cs = round(ts * (0.72 if kind == "story" else 0.55))
     texts, y = [], ty
     for ln in lines:
         texts.append(f'<text x="{tx}" y="{y}" text-anchor="{anchor}" font-family="{FONTS["serif"]}" font-size="{ts}" '
