@@ -148,6 +148,9 @@ def set_plan(title: str, plan: str | None = None, outline=None, characters=None,
             b.setdefault("cover", {})["image"] = str(dest)
             b["cover"]["image_from"] = str(src)
             b["cover"]["image_size"] = [w, h]
+            # A new picture doesn't inherit the old one's lettering: say cover_has_text=True again if it has some
+            if cover_has_text is None:
+                b["cover"].pop("finished", None)
     if cover_has_text is not None and (b.get("cover") or {}).get("image"):
         b["cover"]["finished"] = bool(cover_has_text)
     if cover_colors is not None:
@@ -476,8 +479,8 @@ def listing_view(title: str) -> str:
             ("paperback_price", f"${L['paperback_price']:.2f}" if L.get("paperback_price") else "")]
     for k, v in have:
         lines.append(f"- {k}: {v}" if v else f"- {k}: MISSING")
-    lines += [f"  {n}" for n in price_notes(L, pages, b.get("paper", "white"))]
-    cost = print_cost(pages or 0, b.get("paper", "white"))
+    lines += [f"  {n}" for n in price_notes(L, pages, b.get("paper", "white"), b.get("trim"))]
+    cost = print_cost(pages or 0, b.get("paper", "white"), b.get("trim"))
     if cost and not L.get("paperback_price"):
         lines.append(f"  Printing costs about ${cost:.2f}; a paperback must list at about ${min_list_price(cost):.2f} or more "
                      f"(royalty is 50% below $9.99 and 60% from $9.99, minus printing).")

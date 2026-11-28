@@ -224,7 +224,9 @@ def edit_image(image: str, prompt: str, edit_boxes, keep_boxes=None, feather: fl
 
 
 def _esc(text: str) -> str:
-    return text.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%")
+    """Text for an ffmpeg drawtext label inside '...'. ffmpeg can't escape a ' inside single quotes,
+    so apostrophes become typographic ones (it's only a label)."""
+    return text.replace("'", "’").replace("\\", "\\\\").replace(":", "\\:").replace("%", "\\%")
 
 
 def preview_images(paths, grid: bool = True, edit_boxes=None, keep_boxes=None, zoom_box=None) -> str:

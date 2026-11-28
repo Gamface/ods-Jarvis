@@ -72,10 +72,27 @@ EBOOK_70 = (2.99, 9.99)                 # 70% royalty band for ebooks, else 35%
 PAPERBACK_60_FROM = 9.99                # paperbacks at or above this list price earn 60%, below it 50%
 
 
-def print_cost(pages: int, paper: str) -> float | None:
-    """KDP US printing cost for a black-and-white paperback (None for colour: check the calculator)."""
+def large_trim(trim) -> bool:
+    """KDP's 'large trim': wider than 6.12 in or taller than 9 in. trim is "8.5x11" or (w, h)."""
+    if isinstance(trim, str):
+        m = re.fullmatch(r"\s*([\d.]+)\s*x\s*([\d.]+)\s*", trim)
+        if not m:
+            return False
+        trim = (float(m.group(1)), float(m.group(2)))
+    if not trim:
+        return False
+    w, h = trim
+    return w > 6.12 or h > 9
+
+
+def print_cost(pages: int, paper: str, trim=None) -> float | None:
+    """KDP US printing cost for a black-and-white paperback (None for colour: check the calculator).
+    Regular trims: $2.30 up to 108 pages, else $1.00 + $0.012 a page. Large trims (over 6.12 x 9 in):
+    $2.84 up to 108 pages, else $1.00 + $0.017 a page."""
     if paper == "color" or not pages:
         return None
+    if large_trim(trim):
+        return 2.84 if pages < 110 else round(1.00 + 0.017 * pages, 2)
     return 2.30 if pages < 110 else round(1.00 + 0.012 * pages, 2)
 
 
@@ -85,7 +102,7 @@ def min_list_price(cost: float) -> float:
     return round(low if low < PAPERBACK_60_FROM else max(PAPERBACK_60_FROM, cost / 0.60), 2)
 
 
-def price_notes(listing: dict, pages: int | None, paper: str) -> list[str]:
+def price_notes(listing: dict, pages: int | None, paper: str, trim=None) -> list[str]:
     """What each price earns per sale, and prices KDP won't accept."""
     out = []
     eb = listing.get("ebook_price")
@@ -95,7 +112,7 @@ def price_notes(listing: dict, pages: int | None, paper: str) -> list[str]:
                    + ("" if rate == 0.70 else f" (prices from ${EBOOK_70[0]} to ${EBOOK_70[1]} earn 70%)")
                    + (" before the small delivery fee." if rate == 0.70 else "."))
     pb = listing.get("paperback_price")
-    cost = print_cost(pages or 0, paper)
+    cost = print_cost(pages or 0, paper, trim)
     if pb and cost is not None:
         rate = 0.60 if pb >= PAPERBACK_60_FROM else 0.50
         earn = pb * rate - cost
@@ -186,7 +203,7 @@ def listing_markdown(book: dict, pages: int | None, cover: dict | None) -> str:
     lines += ["## Categories", ""] + [f"- {c}" for c in L.get("categories", [])] + [""]
     if L.get("back_text"):
         lines += ["## Back cover text", "", L["back_text"], ""]
-    prices = price_notes(L, pages, book.get("paper", "white"))
+    prices = price_notes(L, pages, book.get("paper", "white"), book.get("trim"))
     if prices:
         lines += ["## Prices (US)", ""] + [f"- {p}" for p in prices] + [""]
     lines += ["## Print settings", ""]

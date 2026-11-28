@@ -165,7 +165,8 @@ def make_kit(book: dict | None = None, image: str | None = None, tagline: str | 
         if not cover.is_file():
             raise ValueError("No ebook cover yet: run book_build first (or pass image=...).")
         outdir = d / "promo"
-        colors = list((book.get("cover") or {}).get("colors") or [])
+        from .layout import book_colors
+        colors = list(book_colors(book))   # [background, accent, text], as the printed cover uses them
         if tagline is None:
             m = re.search(r"<b>(.*?)</b>", (book.get("listing") or {}).get("description", ""), re.S)
             tagline = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip() if m else ""
