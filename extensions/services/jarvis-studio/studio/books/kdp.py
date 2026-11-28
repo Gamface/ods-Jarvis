@@ -67,9 +67,66 @@ def _clean_html(text: str) -> str:
     return "".join(out).strip()
 
 
+# KDP US royalty rules (checked Nov 2026; KDP's own calculator has the final word)
+EBOOK_70 = (2.99, 9.99)                 # 70% royalty band for ebooks, else 35%
+PAPERBACK_60_FROM = 9.99                # paperbacks at or above this list price earn 60%, below it 50%
+
+
+def print_cost(pages: int, paper: str) -> float | None:
+    """KDP US printing cost for a black-and-white paperback (None for colour: check the calculator)."""
+    if paper == "color" or not pages:
+        return None
+    return 2.30 if pages < 110 else round(1.00 + 0.012 * pages, 2)
+
+
+def min_list_price(cost: float) -> float:
+    """Lowest paperback list price whose royalty covers printing (50% below $9.99, 60% from it)."""
+    low = cost / 0.50
+    return round(low if low < PAPERBACK_60_FROM else max(PAPERBACK_60_FROM, cost / 0.60), 2)
+
+
+def price_notes(listing: dict, pages: int | None, paper: str) -> list[str]:
+    """What each price earns per sale, and prices KDP won't accept."""
+    out = []
+    eb = listing.get("ebook_price")
+    if eb:
+        rate = 0.70 if EBOOK_70[0] <= eb <= EBOOK_70[1] else 0.35
+        out.append(f"Ebook ${eb:.2f}: {int(rate * 100)}% royalty, about ${eb * rate:.2f} a sale"
+                   + ("" if rate == 0.70 else f" (prices from ${EBOOK_70[0]} to ${EBOOK_70[1]} earn 70%)")
+                   + (" before the small delivery fee." if rate == 0.70 else "."))
+    pb = listing.get("paperback_price")
+    cost = print_cost(pages or 0, paper)
+    if pb and cost is not None:
+        rate = 0.60 if pb >= PAPERBACK_60_FROM else 0.50
+        earn = pb * rate - cost
+        if earn <= 0:
+            out.append(f"Paperback ${pb:.2f} is below KDP's minimum: printing {pages} pages costs ${cost:.2f}, "
+                       f"so the list price must be at least about ${min_list_price(cost):.2f}.")
+        else:
+            out.append(f"Paperback ${pb:.2f}: {int(rate * 100)}% minus ${cost:.2f} printing ({pages} pages) = "
+                       f"about ${earn:.2f} a sale"
+                       + (f"; at $9.99 or more it would earn 60%." if rate == 0.50 else "."))
+    elif pb:
+        out.append(f"Paperback ${pb:.2f}: build the book first (page count) or check colour printing in KDP's calculator.")
+    return out
+
+
 def clean_listing(listing: dict, description=None, keywords=None, categories=None, subtitle=None,
-                  back_text=None) -> tuple[dict, list[str]]:
+                  back_text=None, ebook_price=None, paperback_price=None, title: str = "") -> tuple[dict, list[str]]:
     notes = []
+    for key, val in (("ebook_price", ebook_price), ("paperback_price", paperback_price)):
+        if val is None:
+            continue
+        try:
+            v = round(float(str(val).strip().lstrip("$")), 2)
+        except ValueError:
+            raise ValueError(f"{key} is a number in US dollars, e.g. 4.99")
+        if v <= 0:
+            listing.pop(key, None)
+        elif not 0.99 <= v <= 250:
+            raise ValueError(f"{key}: KDP prices run from $0.99 to $250")
+        else:
+            listing[key] = v
     if description is not None:
         d = description.replace("\\n", "\n").strip()
         if "<" not in d:  # plain text: paragraphs -> <p>
@@ -106,6 +163,8 @@ def clean_listing(listing: dict, description=None, keywords=None, categories=Non
             notes.append("KDP takes 3 categories; kept the first 3.")
     if subtitle is not None:
         listing["subtitle"] = subtitle.strip()[:200]
+    if title and len(title) + len(listing.get("subtitle", "")) > 200:
+        notes.append(f"Title plus subtitle is {len(title) + len(listing['subtitle'])} characters; KDP allows 200 together.")
     if back_text is not None:
         bt = back_text.replace("\\n", "\n").strip()
         if len(bt.split()) > 170:
@@ -124,6 +183,9 @@ def listing_markdown(book: dict, pages: int | None, cover: dict | None) -> str:
     lines += ["## Categories", ""] + [f"- {c}" for c in L.get("categories", [])] + [""]
     if L.get("back_text"):
         lines += ["## Back cover text", "", L["back_text"], ""]
+    prices = price_notes(L, pages, book.get("paper", "white"))
+    if prices:
+        lines += ["## Prices (US)", ""] + [f"- {p}" for p in prices] + [""]
     lines += ["## Print settings", ""]
     if pages:
         lines.append(f"- Trim size: {book['trim']} in; paper: {book['paper']}; bleed: "

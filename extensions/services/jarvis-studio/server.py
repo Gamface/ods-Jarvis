@@ -739,16 +739,55 @@ def book_puzzles(title: str, type: str | None = None, count: int = 1, difficulty
 @guarded("book_listing")
 def book_listing(title: str, description: str | None = None, keywords: list | str | None = None,
                  categories: list | str | None = None, subtitle: str | None = None,
-                 back_text: str | None = None) -> str:
-    """The Amazon KDP listing kit: description (plain text or KDP's simple HTML: b, i, u, em,
-    strong, br, p, h4-h6, ul, ol, li; up to 4000 characters), 7 keywords (phrases buyers type; no
-    'bestseller', 'free' or 'Amazon'), up to 3 categories, a subtitle and back-cover text (about
-    150 words for 6x9). Saved into kdp/listing.md and printed on the cover at the next build."""
-    b, notes = books.set_listing(title, description, keywords, categories, subtitle, back_text)
+                 back_text: str | None = None, ebook_price: float | str | None = None,
+                 paperback_price: float | str | None = None) -> str:
+    """The Amazon KDP listing kit. Call with ONLY the title first: it shows what's saved, what's
+    MISSING, the plan and outline to write from, and the paperback's printing cost. Then save:
+    description (plain text or KDP's simple HTML: b, i, u, em, strong, br, p, h4-h6, ul, ol, li;
+    up to 4000 characters; open with a one-line hook, then the story's setup and stakes without
+    the ending), 7 keywords (phrases buyers type, not words already in the title; no
+    'bestseller', 'free' or 'Amazon'), up to 3 categories (BISAC-style paths), a subtitle (title
+    + subtitle up to 200 characters), back-cover text (about 150 words for 6x9), ebook_price and
+    paperback_price in US dollars (the reply says what each earns per sale; 0 clears one). Saved
+    into kdp/listing.md and printed on the back cover at the next book_build. Never publish or
+    upload anything to KDP yourself: the operator does that."""
+    fields = (description, keywords, categories, subtitle, back_text, ebook_price, paperback_price)
+    if all(v is None for v in fields):
+        return books.listing_view(title)
+    b, notes = books.set_listing(title, description, keywords, categories, subtitle, back_text,
+                                 ebook_price, paperback_price)
     L = b["listing"]
+    from studio.books.kdp import price_notes
+    money = price_notes(L, (b.get("built") or {}).get("pages"), b.get("paper", "white"))
     return (f"Listing saved: {len(L.get('description', ''))} character description, "
             f"{len(L.get('keywords', []))} keywords, {len(L.get('categories', []))} categories."
-            + ("\n" + "\n".join(notes) if notes else ""))
+            + ("\n" + "\n".join(money) if money else "")
+            + ("\n" + "\n".join(notes) if notes else "")
+            + "\nRun book_build so the listing kit and back cover pick this up.")
+
+
+@mcp.tool()
+@guarded("book_promo")
+def book_promo(title: str | None = None, image: str | None = None, tagline: str | None = None,
+               cta: str | None = None, music: str | None = None, teaser_seconds: float = 12,
+               teaser: bool = True, name: str | None = None) -> str:
+    """Promo kit from a finished cover: mockup.png (3D paperback on a transparent background),
+    post-square.png (1080x1080 feed post), post-story.png (1080x1920 story/reel/TikTok),
+    post-wide.png (1920x1080 YouTube/X/Facebook) and teaser.mp4 (vertical, slow push-in with
+    fades, about 12 s). title: a book (uses its built kdp/ebook cover.jpg, so run book_build
+    first); or image: any finished cover picture (then name names the kit). tagline: ONE
+    gripping line (under ~100 characters, no spoilers); by default the bold opening line of the
+    book's listing. cta: the small line under it (default "Out now in paperback and ebook"; use
+    "Coming soon" before release, "" for none). music: one of the operator's tracks, e.g.
+    ~/Music/Jarvis/songs/<song>.wav (starts at its loudest part). Takes about 15-40 s. Files
+    go to <book folder>/promo/; the .svg next to each post can be edited in Inkscape. Preview the
+    posts before showing them. Never post them anywhere yourself: the operator does that."""
+    from studio.books import promo
+    b = books.load(title) if title else None
+    outdir, made, notes = promo.make_kit(b, image, tagline, cta, music, teaser_seconds, teaser, name)
+    return (f"Promo kit in {outdir}:\n" + "\n".join(f"- {p.name}: {p}" for p in made)
+            + ("\n" + "\n".join(notes) if notes else "")
+            + f"\nLook before you show it: studio_image_preview({[str(p) for p in made if p.suffix == '.png']}).")
 
 
 @mcp.tool()
