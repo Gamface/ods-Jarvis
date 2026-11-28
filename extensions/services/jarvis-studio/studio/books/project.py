@@ -445,13 +445,48 @@ def list_books() -> list[dict]:
 
 
 def set_listing(title: str, description: str | None = None, keywords=None, categories=None,
-                subtitle: str | None = None, back_text: str | None = None) -> tuple[dict, list[str]]:
+                subtitle: str | None = None, back_text: str | None = None, ebook_price=None,
+                paperback_price=None) -> tuple[dict, list[str]]:
     from .kdp import clean_listing
     b = load(title)
-    listing, notes = clean_listing(dict(b.get("listing", {})), description, keywords, categories, subtitle, back_text)
+    listing, notes = clean_listing(dict(b.get("listing", {})), description, keywords, categories, subtitle, back_text,
+                                   ebook_price, paperback_price, title=b["title"])
     b["listing"] = listing
     save(b)
     return b, notes
+
+
+def listing_view(title: str) -> str:
+    """The current listing, what's missing, and the facts to write it from."""
+    import html as _html
+    from .kdp import min_list_price, price_notes, print_cost
+    b = load(title)
+    L = b.get("listing", {})
+    pages = (b.get("built") or {}).get("pages")
+    total = sum(c.get("words", 0) for c in b.get("chapters", []))
+    lines = [f"Listing for '{b['title']}' ({KINDS[b['kind']]['label']}, {b['trim']} in, "
+             f"{total} words, {pages or '?'} printed pages, author: {b.get('author') or '(none set)'})."]
+    plain = re.sub(r"<[^>]+>", " ", L.get("description", ""))
+    plain = re.sub(r"\s+", " ", _html.unescape(plain)).strip()
+    have = [("subtitle", L.get("subtitle")), ("description", f"{len(L.get('description', ''))} characters: {plain[:300]}"
+             + ("..." if len(plain) > 300 else "") if L.get("description") else ""),
+            ("keywords", "; ".join(L.get("keywords", []))), ("categories", "; ".join(L.get("categories", []))),
+            ("back_text", f"{len(L.get('back_text', '').split())} words" if L.get("back_text") else ""),
+            ("ebook_price", f"${L['ebook_price']:.2f}" if L.get("ebook_price") else ""),
+            ("paperback_price", f"${L['paperback_price']:.2f}" if L.get("paperback_price") else "")]
+    for k, v in have:
+        lines.append(f"- {k}: {v}" if v else f"- {k}: MISSING")
+    lines += [f"  {n}" for n in price_notes(L, pages, b.get("paper", "white"))]
+    cost = print_cost(pages or 0, b.get("paper", "white"))
+    if cost and not L.get("paperback_price"):
+        lines.append(f"  Printing costs about ${cost:.2f}; a paperback must list at about ${min_list_price(cost):.2f} or more "
+                     f"(royalty is 50% below $9.99 and 60% from $9.99, minus printing).")
+    if b["kind"] != "puzzle":
+        lines += ["", "Write from this (plan, then the outline):", (b.get("plan") or "(no plan saved)")[:1500]]
+        lines += [f"{r['n']}. {r['title']}: {r['summary'][:140]}" for r in chapter_rows(b)[:40]]
+    lines += ["", "Save with book_listing(title, description=..., keywords=[7], categories=[3], subtitle=..., "
+              "back_text=..., ebook_price=..., paperback_price=...), then book_build so the files pick it up."]
+    return "\n".join(lines)
 
 
 MAX_PUZZLES = 300
