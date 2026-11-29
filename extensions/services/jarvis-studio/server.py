@@ -523,14 +523,16 @@ def video_explainer(title: str, script: str | None = None, scenes: list | str | 
     "picture": what to show (subject only; the style adds the look; no text), "chapter": section
     title on its first scene (card + YouTube chapter), optional "text" (slide headline when no
     picture), "image" (existing picture/clip path), "motion" (zoom-in, zoom-out, pan-left,
-    pan-right, pan-up, pan-down, still), "voice" (another voice for dialogue), "pause" (extra
+    pan-right, pan-up, pan-down, still, draw), "voice" (another voice for dialogue), "pause" (extra
     seconds after), "cast" (characters in this scene: ["Bea"] or [{"name": "Bea", "at": "left" |
     "center" | "right", "flip": true, "size": 0.3-1.0}], up to 3; "picture" is then the setting)}. Or pass script: plain text, "# Heading" lines start chapters.
     style: a preset (see video_styles: cinematic, documentary, 3d-cartoon, anime, storybook,
     comic, clay, sketch, flat, retro, whiteboard, social) that sets picture look, colour grade,
     captions, transitions and motion; or free text for a custom picture look; none = text slides.
     captions: highlight (word by word), pop, box, subtle, none. transition: cut, dip, flash,
-    whoosh. motion: zoom, pan, mixed, still. sfx: whoosh on chapter cards.
+    whoosh. motion: zoom, pan, mixed, still, draw (each picture appears as if drawn by a hand with a
+    marker, then holds; the default for whiteboard and sketch, best with line-art pictures).
+    sfx: whoosh on chapter cards.
     voice: Kokoro (bm_george default, bf_emma, am_michael, af_heart...), "moss", or a WAV.
     music: StemDeck song, audio file, or "auto" to write a matching instrumental (slow; needs
     about 14 GB free). Same title again reuses every unchanged scene.
