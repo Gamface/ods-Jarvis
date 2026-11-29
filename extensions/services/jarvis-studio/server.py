@@ -517,14 +517,15 @@ def video_explainer(title: str, script: str | None = None, scenes: list | str | 
                     aspect: str = "16:9", voice: str | None = None, voice_speed: float = 1.0,
                     music: str | None = None, style: str | None = None, seed: int | None = None,
                     intro: bool = True, captions: str | None = None, transition: str | None = None,
-                    motion: str | None = None, sfx: bool = True) -> str:
+                    motion: str | None = None, sfx: bool = True, characters: list | dict | str | None = None) -> str:
     """Long explainer video (any length), made in the background. Returns a job id at once;
     check it with studio_jobs. Best: pass scenes, a list of {"say": narration (1-3 sentences),
     "picture": what to show (subject only; the style adds the look; no text), "chapter": section
     title on its first scene (card + YouTube chapter), optional "text" (slide headline when no
     picture), "image" (existing picture/clip path), "motion" (zoom-in, zoom-out, pan-left,
     pan-right, pan-up, pan-down, still), "voice" (another voice for dialogue), "pause" (extra
-    seconds after)}. Or pass script: plain text, "# Heading" lines start chapters.
+    seconds after), "cast" (characters in this scene: ["Bea"] or [{"name": "Bea", "at": "left" |
+    "center" | "right", "flip": true, "size": 0.3-1.0}], up to 3; "picture" is then the setting)}. Or pass script: plain text, "# Heading" lines start chapters.
     style: a preset (see video_styles: cinematic, documentary, 3d-cartoon, anime, storybook,
     comic, clay, sketch, flat, retro, whiteboard, social) that sets picture look, colour grade,
     captions, transitions and motion; or free text for a custom picture look; none = text slides.
@@ -532,9 +533,15 @@ def video_explainer(title: str, script: str | None = None, scenes: list | str | 
     whoosh. motion: zoom, pan, mixed, still. sfx: whoosh on chapter cards.
     voice: Kokoro (bm_george default, bf_emma, am_michael, af_heart...), "moss", or a WAV.
     music: StemDeck song, audio file, or "auto" to write a matching instrumental (slow; needs
-    about 14 GB free). Same title again reuses every unchanged scene."""
+    about 14 GB free). Same title again reuses every unchanged scene.
+    characters: recurring characters that look the same in every scene, [{"name": "Bea", "look":
+    "a round bumblebee with big blue eyes and a red scarf"}] or {"name", "image": a transparent PNG
+    or a picture on a plain background}; add "seed" for a different drawing. Each is drawn once,
+    cut out and placed into the scenes whose cast names them (same pose every time, no lip-sync).
+    Leave out to keep this title's characters; [] removes them. The cut-outs are saved in the
+    project's characters/ folder: look at them before a long build."""
     proj = explainer.create(title, script, scenes, aspect, voice, voice_speed, music, style, seed, intro,
-                            captions, transition, motion, sfx)
+                            captions, transition, motion, sfx, characters)
     job = jobqueue.add("explainer", proj["title"], {"title": proj["title"]})
     return (f"Queued explainer '{proj['title']}': {_estimate(proj)}.\n{jobqueue.summary(job)}\n"
             "Check progress with studio_jobs(job_id). It appears in the dashboards when done.")
@@ -546,15 +553,16 @@ def video_explainer_scene(title: str, scene: int | None = None, say: str | None 
                           picture: str | None = None, image: str | None = None, text: str | None = None,
                           chapter: str | None = None, new_picture: bool = False, remove: bool = False,
                           rebuild: bool = True, motion: str | None = None, voice: str | None = None,
-                          pause: float | None = None) -> str:
+                          pause: float | None = None, cast: list | str | None = None) -> str:
     """See or fix one scene of an explainer. Without scene: lists every scene (number, words,
     visual). With scene (1-based): change its say/picture/image/text/chapter ("" clears a
     field), new_picture=True for a different picture from the same prompt, remove=True to drop
-    it. rebuild=True queues a rebuild that only remakes what changed."""
+    it. cast: the characters in this scene (see video_explainer; "" clears). rebuild=True queues
+    a rebuild that only remakes what changed."""
     if scene is None:
         return explainer.describe(title)
     explainer.update_scene(title, scene, say, picture, image, text, chapter, new_picture, remove,
-                           motion, voice, pause)
+                           motion, voice, pause, cast)
     if not rebuild:
         return f"Scene {scene} updated (not rebuilt yet).\n" + explainer.describe(title)
     job = jobqueue.add("explainer", title, {"title": explainer._load(title)["title"]})
