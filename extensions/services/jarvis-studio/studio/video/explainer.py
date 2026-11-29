@@ -1,7 +1,8 @@
 """Long explainer videos built scene by scene, with every scene's pieces kept.
 
 A project lives in ~/Videos/Jarvis/explainers/<title>/:
-  project.json   the plan: settings plus scenes [{say, picture, image, text, chapter, seed}]
+  project.json   the plan: settings, characters [{name, look | image}] and scenes
+                 [{say, picture, image, text, chapter, seed, cast}]
   cache/         voice, picture and clip files named by a fingerprint of what made them
   <title>.mp4    the finished video, with <title>.srt, chapters.txt and thumbnail.png
 
@@ -26,6 +27,7 @@ from ..config import safe_name
 from ..jobqueue import handler
 from . import caption_styles as cst
 from . import captions as cap
+from . import characters as chars
 from . import styles as stl
 from . import graphics as gfx
 from .common import AUDIO_EXT, FPS, IMAGE_EXT, VIDEO_EXT, probe, render, size_of, vout
@@ -106,7 +108,7 @@ def _chunks(para: str, chapter: str | None) -> list[dict]:
     return scenes
 
 
-def _clean_scene(s, i: int) -> dict:
+def _clean_scene(s, i: int, names=()) -> dict:
     if isinstance(s, str):
         s = {"say": s}
     if not isinstance(s, dict):
@@ -137,6 +139,10 @@ def _clean_scene(s, i: int) -> dict:
         out["voice"] = v
     if s.get("pause"):
         out["pause"] = max(0.0, min(5.0, float(s["pause"])))
+    if s.get("cast"):
+        if out.get("image"):
+            raise ValueError(f"Scene {i + 1}: cast goes with a made picture, not an existing image")
+        out["cast"] = chars.clean_cast(s["cast"], list(names), i)
     return out
 
 
@@ -144,8 +150,9 @@ def create(title: str, script: str | None = None, scenes=None, aspect: str = "16
            voice: str | None = None, voice_speed: float = 1.0, music: str | None = None,
            style: str | None = None, seed: int | None = None, intro: bool = True,
            captions: str | None = None, transition: str | None = None, motion: str | None = None,
-           sfx: bool = True) -> dict:
-    """Check and save the plan. Scenes already made for this title are reused when unchanged."""
+           sfx: bool = True, characters=None) -> dict:
+    """Check and save the plan. Scenes already made for this title are reused when unchanged.
+    characters None keeps the ones this title already has; [] removes them."""
     title = " ".join((title or "").split())[:80]
     if not title:
         raise ValueError("Give the explainer a title")
@@ -158,8 +165,15 @@ def create(title: str, script: str | None = None, scenes=None, aspect: str = "16
             scenes = json.loads(scenes)
         except ValueError as e:
             raise ValueError(f"scenes must be a JSON list: {e}") from e
+    if characters is None:
+        try:
+            characters = _load(title).get("characters") or []
+        except (ValueError, FileNotFoundError, OSError):
+            characters = []
+    cast_list = chars.clean(characters)
+    names = [c["name"] for c in cast_list]
     if scenes:
-        plan = [_clean_scene(s, i) for i, s in enumerate(scenes)]
+        plan = [_clean_scene(s, i, names) for i, s in enumerate(scenes)]
     elif script and script.strip():
         p = Path(script.strip()).expanduser()
         text = p.read_text() if ("\n" not in script and len(script) < 255 and p.is_file()) else script
@@ -181,7 +195,7 @@ def create(title: str, script: str | None = None, scenes=None, aspect: str = "16
             "music": music or None, "style": (style or "").strip() or None,
             "seed": int(seed) if seed is not None else 1234, "intro": bool(intro),
             "captions": captions or None, "transition": transition or None, "motion": motion or None,
-            "sfx": bool(sfx), "scenes": plan}
+            "sfx": bool(sfx), "characters": cast_list, "scenes": plan}
     _save(proj)
     return proj
 
@@ -189,7 +203,7 @@ def create(title: str, script: str | None = None, scenes=None, aspect: str = "16
 def update_scene(title: str, scene: int, say: str | None = None, picture: str | None = None,
                  image: str | None = None, text: str | None = None, chapter: str | None = None,
                  new_picture: bool = False, remove: bool = False, motion: str | None = None,
-                 voice: str | None = None, pause: float | None = None) -> dict:
+                 voice: str | None = None, pause: float | None = None, cast=None) -> dict:
     proj = _load(title)
     n = len(proj["scenes"])
     if not 1 <= int(scene) <= n:
@@ -202,7 +216,8 @@ def update_scene(title: str, scene: int, say: str | None = None, picture: str | 
     else:
         s = dict(proj["scenes"][i])
         for k, v in (("say", say), ("picture", picture), ("image", image), ("text", text),
-                     ("chapter", chapter), ("motion", motion), ("voice", voice), ("pause", pause)):
+                     ("chapter", chapter), ("motion", motion), ("voice", voice), ("pause", pause),
+                     ("cast", cast)):
             if v is not None:
                 if v == "":
                     s.pop(k, None)
@@ -210,7 +225,7 @@ def update_scene(title: str, scene: int, say: str | None = None, picture: str | 
                     s[k] = v
         if new_picture:
             s["seed"] = int(time.time()) % 100000
-        proj["scenes"][i] = _clean_scene(s, i)
+        proj["scenes"][i] = _clean_scene(s, i, [c["name"] for c in proj.get("characters") or []])
     _save(proj)
     return proj
 
@@ -223,12 +238,18 @@ def describe(title: str) -> str:
              f"{len(proj['scenes'])} scenes, style {preset or ('custom' if look['prompt'] else 'text slides')}, "
              f"captions {proj.get('captions') or look['captions']}, transitions {proj.get('transition') or look['transition']}). "
              f"Folder: {d}"]
+    for c in proj.get("characters") or []:
+        how = f"from {Path(c['image']).name}" if c.get("image") else f"look: {c['look'][:80]}"
+        made = d / "characters" / chars.sheet_name(c["name"])
+        lines.append(f"Character {c['name']} ({how})" + (f", cut-out: {made}" if made.exists() else ", not drawn yet"))
     for i, s in enumerate(proj["scenes"], 1):
         vis = f"image {Path(s['image']).name}" if s.get("image") else (
             f"picture: {s['picture'][:70]}" if s.get("picture") else
             ("auto picture" if look["prompt"] else "text slide"))
         ch = f"[{s['chapter']}] " if s.get("chapter") else ""
         extra = "".join(f", {k} {s[k]}" for k in ("motion", "voice", "pause") if s.get(k))
+        if s.get("cast"):
+            extra += ", with " + " and ".join(c["name"] + (f" ({c['at']})" if c.get("at") else "") for c in s["cast"])
         lines.append(f"{i}. {ch}{s['say'][:90]}{'…' if len(s['say']) > 90 else ''} ({vis}{extra})")
     mp4 = d / f"{safe_name(proj['title'])}.mp4"
     if mp4.exists():
@@ -408,7 +429,22 @@ def build(title: str, progress=lambda step, frac=None: None) -> str:
 
     # 2. pictures (keep the image model loaded for the whole batch, then free it)
     psize = PIC_SIZE[aspect]
-    visuals, todo = [], []
+    visuals, todo, composites = [], [], []
+    # characters: drawn once (or taken from a picture), cut out, reused in every scene they're in
+    cutouts = {}  # name -> (cut-out png, its key)
+    for c in proj.get("characters") or []:
+        if c.get("image"):
+            src = Path(c["image"])
+            k = _key("charfile", str(src), src.stat().st_mtime)
+        else:
+            prompt = chars.ref_prompt(c["look"], look["prompt"])
+            seed = c.get("seed", proj["seed"])
+            k = _key("char", prompt, chars.REF_SIZE, seed)
+            src = cache / f"char-{k}.png"
+            if not src.exists():
+                todo.append((None, prompt, seed, src, chars.REF_SIZE))
+            used.add(src.name)
+        cutouts[c["name"]] = (src, cache / f"cut-{k}.png", k)
     for i, s in enumerate(scenes):
         if s.get("image"):
             src = Path(s["image"])
@@ -418,20 +454,45 @@ def build(title: str, progress=lambda step, frac=None: None) -> str:
         if not subject:
             visuals.append(("slide", None, _key("slide", s.get("text") or s["say"], aspect, i % 4)))
             continue
-        prompt = stl.picture_prompt(subject, look["prompt"])
         seed = s.get("seed", proj["seed"] + i)
+        if s.get("cast"):
+            prompt = chars.background_prompt(subject, look["prompt"])
+            bk = _key("bg", prompt, psize, seed)
+            bg = cache / f"bg-{bk}.png"
+            used.add(bg.name)
+            if not bg.exists():
+                todo.append((i, prompt, seed, bg, psize))
+            k = _key("cast", bk, json.dumps(s["cast"], sort_keys=True),
+                     *[cutouts[c["name"]][2] for c in s["cast"]], aspect)
+            p = cache / f"pic-{k}.png"
+            visuals.append(("pic", p, k))
+            if not p.exists():
+                composites.append((bg, s["cast"], p))
+            continue
+        prompt = stl.picture_prompt(subject, look["prompt"])
         k = _key("pic", prompt, psize, seed)
         p = cache / f"pic-{k}.png"
         visuals.append(("pic", p, k))
         if not p.exists():
-            todo.append((i, prompt, seed, p))
+            todo.append((i, prompt, seed, p, psize))
     try:
-        for j, (i, prompt, seed, p) in enumerate(todo):
-            progress(f"picture {j + 1} of {len(todo)} (scene {i + 1})", 0.2 + 0.45 * j / max(1, len(todo)))
-            p.write_bytes(images.generate_png(prompt, psize, None, seed, keep_loaded=True))
+        for j, (i, prompt, seed, p, size) in enumerate(todo):
+            what = f"scene {i + 1}" if i is not None else "character"
+            progress(f"picture {j + 1} of {len(todo)} ({what})", 0.2 + 0.45 * j / max(1, len(todo)))
+            p.write_bytes(images.generate_png(prompt, size, None, seed, keep_loaded=True))
     finally:
         if todo:
             images.unload()
+    if cutouts:
+        sheet = d / "characters"
+        sheet.mkdir(exist_ok=True)
+        for name, (src, cut, _) in cutouts.items():
+            if not cut.exists():
+                chars.cut_out(src, cut)
+            used.add(cut.name)
+            (sheet / chars.sheet_name(name)).write_bytes(cut.read_bytes())
+    for bg, cast, p in composites:
+        chars.place_cast(bg, [(cutouts[c["name"]][1], c) for c in cast], p, aspect)
 
     # 3. clips: each exactly as long as its voice plus a pause; motion and transition baked in
     timeline = []  # (clip, audio, frames, scene index or None, chapter, whoosh at start)
