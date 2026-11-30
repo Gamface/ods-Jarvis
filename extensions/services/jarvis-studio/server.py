@@ -898,6 +898,18 @@ def play_kit(title: str, action: str = "status", part: str | None = None, text: 
 
 
 @mcp.tool()
+@guarded("play_book_next")
+def play_book_next() -> str:
+    """Plays -> matching books: call FIRST in every scheduled book run. Returns exactly ONE step:
+    START (plan a book from the next play with a Full Script and ask the operator to approve its
+    outline), WAIT (outline not approved yet: reply [SILENT]), REMIND (once a day), WRITE (the next
+    chapter, then [SILENT]), FINISH (listing, build, promo, then report) or NONE ([SILENT]). Do only
+    that step. Never approve an outline yourself."""
+    from studio import playbooks
+    return playbooks.next_step()
+
+
+@mcp.tool()
 @guarded("play_today")
 def play_today() -> str:
     """What was written today (treatments and scripts) with links to the Google Docs."""
