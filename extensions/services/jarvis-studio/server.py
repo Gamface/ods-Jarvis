@@ -302,9 +302,12 @@ def studio_find_files(query: str = "", where: str = "studio", kind: str = "any",
     """FIND files on this computer by name, newest first. Your own search_files/read_file only see
     /opt/data inside your container: the Studio folders (~/Music/Jarvis, ~/Videos/Jarvis, ~/Studio,
     ~/Documents/Jarvis), Downloads, Desktop and Pictures are on the host, so search them HERE.
-    where: studio (default), downloads, desktop, pictures, uploads or all. kind: any, image,
-    design, audio, video, book. query: words that must all appear in the path, e.g. "gemini cover".
-    Pass the host paths it returns straight to the Studio and book tools."""
+    where: studio (default), downloads, desktop, pictures, uploads, gdrive (the operator's WHOLE
+    Google Drive, shown as ~/GoogleDrive/...; the first search takes up to ~30 s, then it's cached
+    for 5 min), gdrive-jarvis (the Drive "Jarvis" folder, which you also see as /opt/data/gdrive)
+    or all. kind: any, image, design, audio, video, book. query: words that must all appear in
+    the path, e.g. "gemini cover". Pass the host paths it returns straight to the Studio and book
+    tools (Drive files: studio_import_file first)."""
     from studio import design
     return design.find_files(query, where, kind, limit)
 
@@ -313,8 +316,8 @@ def studio_find_files(query: str = "", where: str = "studio", kind: str = "any",
 @guarded("import_file")
 def studio_import_file(path: str, name: str | None = None) -> str:
     """Bring a file the operator downloaded or uploaded into the Studio, so the other tools can
-    use it: from ~/Downloads, ~/Desktop, ~/Pictures, ~/Documents or a dashboard upload
-    (/opt/data/uploads/...). Pictures go to ~/Music/Jarvis/images, design files (.svg .pdf .ora
+    use it: from ~/Downloads, ~/Desktop, ~/Pictures, ~/Documents, the Google Drive mount
+    (~/GoogleDrive/...) or a dashboard upload (/opt/data/uploads/...). Pictures go to ~/Music/Jarvis/images, design files (.svg .pdf .ora
     .kra .psd .xcf) to ~/Music/Jarvis/designs, audio/video to ~/Music/Jarvis/imports. Copies;
     the original is untouched. Use it whenever a tool says a path is outside the Studio folders."""
     from studio import design
