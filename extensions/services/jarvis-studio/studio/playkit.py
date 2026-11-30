@@ -49,7 +49,14 @@ ul { margin: 0 0 0.12in 0.3in; }
 .doc p.char, .doc p.dir, .doc p.line { margin: 0 0 0.1in; text-transform: none; font-style: normal; }
 .perusal { position: fixed; top: 45%; left: 0; right: 0; text-align: center; transform: rotate(-30deg);
            font: 700 46pt Arial, sans-serif; color: rgba(200, 0, 0, 0.13); z-index: 9; }
-.footer { position: fixed; bottom: -0.55in; left: 0; right: 0; text-align: center; font: 9pt Arial, sans-serif; color: #777; }
+.rights { margin-top: 0.5in; text-align: center; font: 9pt Arial, sans-serif; color: #777; }
+ol { margin: 0 0 0.12in 0.3in; }
+li { margin: 0 0 0.04in; }
+hr { border: 0; border-top: 1px solid #bbb; margin: 0.2in 0; }
+blockquote { margin: 0.1in 0.3in; padding: 0.05in 0.15in; border-left: 3px solid #bbb; color: #333; }
+table { border-collapse: collapse; width: 100%; margin: 0.1in 0 0.18in; font-size: 9.5pt; page-break-inside: auto; }
+th, td { border: 1px solid #aaa; padding: 4px 6px; text-align: left; vertical-align: top; }
+th { background: #eee; }
 """
 
 
@@ -66,31 +73,79 @@ def _inline(s: str) -> str:
 
 
 def _script_html(md: str, title: str, perusal: bool, doc: bool = False) -> str:
-    """Stage-play layout: CAPS names centred-ish, (directions) indented italics, dialogue indented."""
-    out, prev_char, in_list = [], False, False
+    """Markdown -> print HTML. Script mode: CAPS names, (directions) in italics, dialogue indented.
+    Both modes: headings, nested/numbered lists, tables, quotes and dividers."""
+    out, prev_char = [], False
+    lists: list[tuple[str, int]] = []          # open lists: (tag, indent level)
+    quote: list[str] = []
+    table: list[str] = []
+
+    def close_lists(level: int = -1) -> None:
+        while lists and lists[-1][1] > level:
+            out.append(f"</li></{lists.pop()[0]}>")
+
+    def flush_quote() -> None:
+        if quote:
+            out.append("<blockquote>" + "".join(f"<p>{_inline(q)}</p>" for q in quote) + "</blockquote>")
+            quote.clear()
+
+    def flush_table() -> None:
+        if not table:
+            return
+        rows = [[c.strip() for c in r.strip().strip("|").split("|")] for r in table
+                if not re.fullmatch(r"\|?[\s:|-]+\|?", r.strip())]
+        table.clear()
+        if not rows:
+            return
+        head, body = rows[0], rows[1:]
+        out.append("<table><thead><tr>" + "".join(f"<th>{_inline(c)}</th>" for c in head) + "</tr></thead><tbody>"
+                   + "".join("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in r) + "</tr>" for r in body)
+                   + "</tbody></table>")
+
     for raw in md.replace("\r", "").split("\n"):
         s = raw.strip()
+        if not s.startswith("|"):
+            flush_table()
+        if not s.startswith(">"):
+            flush_quote()
         if not s:
-            if in_list:
-                out.append("</ul>")
-                in_list = False
+            close_lists()
+            continue
+        if s.startswith("|"):
+            close_lists()
+            table.append(s)
+            continue
+        if s.startswith(">"):
+            close_lists()
+            quote.append(s.lstrip("> ").strip())
+            continue
+        if re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+            close_lists()
+            out.append("<hr>")
             continue
         m = re.match(r"^(#{1,4})\s+(.*)", s)
         if m:
-            if in_list:
-                out.append("</ul>")
-                in_list = False
+            close_lists()
             n = len(m.group(1))
             out.append(f"<h{n}>{_inline(m.group(2))}</h{n}>")
             prev_char = False
             continue
-        b = re.match(r"^[-*•]\s+(.*)", s)
-        if b:
-            if not in_list:
-                out.append("<ul>")
-                in_list = True
-            out.append(f"<li>{_inline(b.group(1))}</li>")
+        li = re.match(r"^(\s*)([-*•]|\d+[.)])\s+(.*)", raw.replace("\t", "    "))
+        if li:
+            level = len(li.group(1)) // 2
+            tag = "ol" if li.group(2)[0].isdigit() else "ul"
+            if lists and lists[-1][1] == level:
+                if lists[-1][0] != tag:
+                    close_lists(level - 1)
+                else:
+                    out.append("</li>")
+            close_lists(level)
+            if not lists or lists[-1][1] < level:
+                out.append(f"<{tag}>")
+                lists.append((tag, level))
+            out.append(f"<li>{_inline(li.group(3))}")
             continue
+        close_lists()
         plain = re.sub(r"[*_]", "", s)
         if not doc and re.fullmatch(r"[A-Z0-9 .'’\-&()]{2,40}", plain) and plain.upper() == plain and not plain.startswith("("):
             out.append(f"<p class='char'>{_inline(plain)}</p>")
@@ -99,17 +154,17 @@ def _script_html(md: str, title: str, perusal: bool, doc: bool = False) -> str:
             out.append(f"<p class='dir'>{_inline(plain)}</p>")
         elif not doc and prev_char:
             out.append(f"<p class='line'>{_inline(s)}</p>")
-            prev_char = s.endswith(")") and s.startswith("(")
         else:
             out.append(f"<p class='action'>{_inline(s)}</p>")
             prev_char = False
-    if in_list:
-        out.append("</ul>")
+    flush_table()
+    flush_quote()
+    close_lists()
     mark = "<div class='perusal'>PERUSAL COPY · NOT FOR PERFORMANCE</div>" if perusal else ""
-    foot = f"<div class='footer'>{html.escape(title)} · © Aldra Miller · Performance rights required</div>"
+    foot = f"<p class='rights'>{html.escape(title)} · © Aldra Miller · Performance rights required</p>"
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title>"
-            f"<style>{CSS}</style></head><body class='{'doc' if doc else 'script'}'>{mark}{foot}"
-            + "\n".join(out) + "</body></html>")
+            f"<style>{CSS}</style></head><body class='{'doc' if doc else 'script'}'>{mark}"
+            + "\n".join(out) + foot + "</body></html>")
 
 
 def _script_md(title: str) -> str:
@@ -153,6 +208,20 @@ def save_part(title: str, part: str, text: str) -> str:
     d = kit_dir(title)
     (d / f"{PARTS[part]}.md").write_text(text + "\n", encoding="utf-8")
     return f"Saved {PARTS[part]} ({words} words) for '{title}'.\n" + status(title)
+
+
+def endcard(poster: str) -> str:
+    """A 1080x1920 trailer end card: the whole poster on a blurred copy of itself (video_narrated
+    fills 9:16 frames, which would crop a 2:3 poster's title)."""
+    src = _media(poster)
+    dest = src.with_name(src.stem + "-9x16.png")
+    r = subprocess.run(["magick", "(", str(src), "-resize", "270x480^", "-gravity", "center", "-extent", "270x480",
+                        "-blur", "0x8", "-resize", "1080x1920!", "-modulate", "50", ")",
+                        "(", str(src), "-resize", "1000x1700", ")", "-gravity", "center", "-composite", str(dest)],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError("ImageMagick: " + r.stderr[-300:])
+    return f"End card: {dest} (use it as the LAST trailer frame instead of the poster)."
 
 
 def read_part(title: str, part: str) -> str:
@@ -214,7 +283,8 @@ def build(title: str, media: list[str] | None = None, upload: bool = True) -> st
     for k, name in PARTS.items():
         src = d / f"{name}.md"
         if src.is_file():
-            body = f"# {title}\n## {name}\n\n" + src.read_text(encoding="utf-8")
+            text = src.read_text(encoding="utf-8")
+            body = text if text.lstrip().startswith("# ") else f"# {title}\n## {name}\n\n" + text
             made.append(print_pdf(_script_html(body, title, perusal=False, doc=(k != "audition_sides")),
                                   d / f"{title} - {name}.pdf", work))
     shutil.rmtree(work, ignore_errors=True)
