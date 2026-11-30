@@ -19,6 +19,7 @@ from pathlib import Path
 RCLONE = shutil.which("rclone") or str(Path.home() / ".local/bin/rclone")
 ROOT = os.environ.get("JARVIS_PLAYS_DRIVE", "gdrive:Plays")
 IDEAS_DOC = "Play Ideas"
+PLAYS_OUT = Path(os.environ.get("JARVIS_PLAYS_OUT", "~/Documents/Jarvis/plays")).expanduser()
 STATE = Path(os.environ.get("JARVIS_PLAYS_STATE", "~/ods/data/jarvis-studio/plays-state.json")).expanduser()
 LIMITS = {"treatment": 5, "script": 1}           # per day, a guard against runaway schedules
 DOC_NAMES = {"treatment": "Treatment", "script": "Full Script"}
@@ -159,7 +160,7 @@ def ensure_ideas_doc() -> str:
     return "created"
 
 
-def context(for_kind: str = "treatment") -> str:
+def context(for_kind: str = "treatment", title: str | None = None) -> str:
     """What Jarvis needs before writing: today's count, the next ideas, full-script requests, titles to avoid."""
     st = _load()
     day = st["days"].get(_today(), {})
@@ -172,6 +173,11 @@ def context(for_kind: str = "treatment") -> str:
     if for_kind == "script":
         done = {k for k, v in st["plays"].items() if v.get("script")}
         pending = []
+        if title:   # the operator asked for this one directly (in chat)
+            folder = next((x for x in titles if _key(x) == _key(title)), None)
+            if not folder:
+                raise ValueError(f"No play folder '{title}' in Plays.")
+            full = [folder] + full
         for t in full:
             folder = next((x for x in titles if _key(x) == _key(t)), None)
             if folder and _key(folder) not in done:
@@ -218,6 +224,9 @@ def save(title: str, kind: str, text: str, idea: str | None = None, logline: str
     if kind == "treatment":
         _rc(["mkdir", f"{ROOT}/{folder}"], timeout=60)
     link = _upload_doc(folder, DOC_NAMES[kind], text)
+    local = PLAYS_OUT / folder
+    local.mkdir(parents=True, exist_ok=True)
+    (local / f"{DOC_NAMES[kind]}.md").write_text(text + "\n", encoding="utf-8")
     rec = st["plays"].setdefault(_key(folder), {"title": folder})
     rec[kind] = _today()
     rec[f"{kind}_link"] = link
