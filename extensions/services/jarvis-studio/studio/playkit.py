@@ -155,6 +155,20 @@ def save_part(title: str, part: str, text: str) -> str:
     return f"Saved {PARTS[part]} ({words} words) for '{title}'.\n" + status(title)
 
 
+def read_part(title: str, part: str) -> str:
+    """The saved text of one kit part, or of the script (part="script")."""
+    title = plays.safe_title(title)
+    if (part or "").lower() == "script":
+        return _script_md(title)
+    part = (part or "").strip().lower()
+    if part not in PARTS:
+        raise ValueError(f"part is script or one of: {', '.join(PARTS)}")
+    f = kit_dir(title) / f"{PARTS[part]}.md"
+    if not f.is_file():
+        raise ValueError(f"No {part} saved yet for '{title}'.")
+    return f.read_text(encoding="utf-8")
+
+
 def _media(path: str) -> Path:
     p = str(path or "").strip()
     if p.startswith("/opt/data/uploads/"):

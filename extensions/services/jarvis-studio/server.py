@@ -869,7 +869,8 @@ def play_save(title: str, kind: str = "treatment", text: str = "", text_file: st
 def play_kit(title: str, action: str = "status", part: str | None = None, text: str = "",
              text_file: str | None = None, media: list[str] | None = None, upload: bool = True) -> str:
     """Production kit for a play that has a Full Script (what a church, school or drama group buys
-    to stage it). action="status": what's written and missing. action="save" with part and text
+    to stage it). action="status": what's written and missing. action="read" with part (or
+    part="script"): the saved text, e.g. to take song lyrics. action="save" with part and text
     (Markdown) or text_file: cast_breakdown, audition_sides (3-5 short scenes from the script for
     auditions, in script layout), rehearsal_schedule (week by week), director_notes (staging,
     set, props, costumes, lights, sound, run time, cast doubling), songs (lyrics and chords of the
@@ -888,7 +889,9 @@ def play_kit(title: str, action: str = "status", part: str | None = None, text: 
         return playkit.save_part(title, part or "", text)
     if a == "build":
         return playkit.build(title, media, upload)
-    raise ValueError("action is status, save or build")
+    if a == "read":
+        return playkit.read_part(title, part or "")
+    raise ValueError("action is status, read, save or build")
 
 
 @mcp.tool()

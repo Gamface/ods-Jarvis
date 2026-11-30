@@ -103,7 +103,7 @@ def image_text(image: str, title: str, subtitle: str | None = None, position: st
     if not re.fullmatch(r"[A-Za-z0-9 ,\-]{1,60}", tf) or not re.fullmatch(r"[A-Za-z0-9 ,\-]{1,60}", sf):
         raise ValueError("Font is serif, sans, mono or a font family name")
     margin = round(w * 0.055)
-    ts = int(title_size or min(h * 0.125, (w - 2 * margin) * 1.75 / max(6, len(title))))
+    ts = int(title_size or min(h * 0.125, (w - 2 * margin) * (1.45 if title.isupper() else 1.75) / max(6, len(title))))  # caps run wider
     ss = max(12, round(ts * 0.33))
     anchor, x = ("middle", w / 2) if pos.endswith("center") else ("start", margin)
     if pos.startswith("top"):
