@@ -832,6 +832,45 @@ def book_status(title: str | None = None) -> str:
                      for r in rows)
 
 
+# --- plays (daily play writing into the operator's Google Drive "Plays" folder) ---------
+
+@mcp.tool()
+@guarded("play_context")
+def play_context(kind: str = "treatment") -> str:
+    """Call FIRST in every play-writing run. kind="treatment": today's count (5 a day), the next
+    idea from the operator's 'Play Ideas' doc (use the first unused one, else invent one in their
+    style), every title already in Plays (never reuse) and your recent treatments (vary genre,
+    audience and setting). kind="script": the next title the operator put under WRITE IN FULL,
+    with its treatment to write from (or that none are waiting: then stop)."""
+    from studio import plays
+    return plays.context(kind)
+
+
+@mcp.tool()
+@guarded("play_save")
+def play_save(title: str, kind: str = "treatment", text: str = "", text_file: str | None = None,
+              idea: str | None = None, logline: str | None = None) -> str:
+    """Save a play piece as a Google Doc in its own folder: Plays/<title>/Treatment or
+    Plays/<title>/Full Script. kind: treatment (a NEW title; 700-1,200 words) or script (for a
+    play that already has a treatment; full 2- or 3-act script). text: Markdown (# headings,
+    **bold**, - bullets). Long scripts: write the Markdown with write_file to
+    /opt/data/books-inbox/<name>.md and pass text_file instead of text. idea: the exact line you
+    used from the ideas doc (so it isn't used twice). logline: one sentence (shown in later runs
+    to keep variety). Limits: 5 treatments and 1 script a day; never overwrites or deletes."""
+    from studio import plays
+    if text_file:
+        text = _book_inbox_text(text_file)
+    return plays.save(title, kind, text, idea, logline)
+
+
+@mcp.tool()
+@guarded("play_today")
+def play_today() -> str:
+    """What was written today (treatments and scripts) with links to the Google Docs."""
+    from studio import plays
+    return plays.today_summary()
+
+
 class BearerAuth:
     def __init__(self, app):
         self.app = app
