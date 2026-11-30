@@ -302,9 +302,12 @@ def studio_find_files(query: str = "", where: str = "studio", kind: str = "any",
     """FIND files on this computer by name, newest first. Your own search_files/read_file only see
     /opt/data inside your container: the Studio folders (~/Music/Jarvis, ~/Videos/Jarvis, ~/Studio,
     ~/Documents/Jarvis), Downloads, Desktop and Pictures are on the host, so search them HERE.
-    where: studio (default), downloads, desktop, pictures, uploads or all. kind: any, image,
-    design, audio, video, book. query: words that must all appear in the path, e.g. "gemini cover".
-    Pass the host paths it returns straight to the Studio and book tools."""
+    where: studio (default), downloads, desktop, pictures, uploads, gdrive (the operator's WHOLE
+    Google Drive, shown as ~/GoogleDrive/...; the first search takes up to ~30 s, then it's cached
+    for 5 min), gdrive-jarvis (the Drive "Jarvis" folder, which you also see as /opt/data/gdrive)
+    or all. kind: any, image, design, audio, video, book. query: words that must all appear in
+    the path, e.g. "gemini cover". Pass the host paths it returns straight to the Studio and book
+    tools (Drive files: studio_import_file first)."""
     from studio import design
     return design.find_files(query, where, kind, limit)
 
@@ -313,8 +316,8 @@ def studio_find_files(query: str = "", where: str = "studio", kind: str = "any",
 @guarded("import_file")
 def studio_import_file(path: str, name: str | None = None) -> str:
     """Bring a file the operator downloaded or uploaded into the Studio, so the other tools can
-    use it: from ~/Downloads, ~/Desktop, ~/Pictures, ~/Documents or a dashboard upload
-    (/opt/data/uploads/...). Pictures go to ~/Music/Jarvis/images, design files (.svg .pdf .ora
+    use it: from ~/Downloads, ~/Desktop, ~/Pictures, ~/Documents, the Google Drive mount
+    (~/GoogleDrive/...) or a dashboard upload (/opt/data/uploads/...). Pictures go to ~/Music/Jarvis/images, design files (.svg .pdf .ora
     .kra .psd .xcf) to ~/Music/Jarvis/designs, audio/video to ~/Music/Jarvis/imports. Copies;
     the original is untouched. Use it whenever a tool says a path is outside the Studio folders."""
     from studio import design
@@ -827,6 +830,91 @@ def book_status(title: str | None = None) -> str:
     return "\n".join(f"{r['title']} — {r['label']}, {r['status_text']}, "
                      + (f"{r['puzzles']} puzzles" if r["kind"] == "puzzle" else f"{r['chapters']} parts, {r['words']} words")
                      for r in rows)
+
+
+# --- plays (daily play writing into the operator's Google Drive "Plays" folder) ---------
+
+@mcp.tool()
+@guarded("play_context")
+def play_context(kind: str = "treatment", title: str | None = None) -> str:
+    """Call FIRST in every play-writing run. kind="treatment": today's count (5 a day), the next
+    idea from the operator's 'Play Ideas' doc (use the first unused one, else invent one in their
+    style), every title already in Plays (never reuse) and your recent treatments (vary genre,
+    audience and setting). kind="script": the next title the operator put under WRITE IN FULL,
+    with its treatment to write from (or that none are waiting: then stop). title: only when the
+    operator asks you directly (in chat) for the full script of one play."""
+    from studio import plays
+    return plays.context(kind, title)
+
+
+@mcp.tool()
+@guarded("play_save")
+def play_save(title: str, kind: str = "treatment", text: str = "", text_file: str | None = None,
+              idea: str | None = None, logline: str | None = None) -> str:
+    """Save a play piece as a Google Doc in its own folder: Plays/<title>/Treatment or
+    Plays/<title>/Full Script. kind: treatment (a NEW title; 700-1,200 words) or script (for a
+    play that already has a treatment; full 2- or 3-act script). text: Markdown (# headings,
+    **bold**, - bullets). Long scripts: write the Markdown with write_file to
+    /opt/data/books-inbox/<name>.md and pass text_file instead of text. idea: the exact line you
+    used from the ideas doc (so it isn't used twice). logline: one sentence (shown in later runs
+    to keep variety). Limits: 5 treatments and 1 script a day; never overwrites or deletes."""
+    from studio import plays
+    if text_file:
+        text = _book_inbox_text(text_file)
+    return plays.save(title, kind, text, idea, logline)
+
+
+@mcp.tool()
+@guarded("play_kit")
+def play_kit(title: str, action: str = "status", part: str | None = None, text: str = "",
+             text_file: str | None = None, media: list[str] | None = None, upload: bool = True) -> str:
+    """Production kit for a play that has a Full Script (what a church, school or drama group buys
+    to stage it). action="status": what's written and missing. action="read" with part (or
+    part="script"): the saved text, e.g. to take song lyrics. action="endcard" with media=[poster]:
+    a 9:16 trailer end card that shows the whole poster. action="save" with part and text
+    (Markdown) or text_file: cast_breakdown, audition_sides (3-5 short scenes from the script for
+    auditions, in script layout), rehearsal_schedule (week by week), director_notes (staging,
+    set, props, costumes, lights, sound, run time, cast doubling), songs (lyrics and chords of the
+    play's songs), teacher_pack (youth plays: discussion questions, lesson plan, vocabulary) or
+    study_guide (faith plays: 4-6 small-group sessions with scripture). action="build": prints the
+    script and every part to PDF, a watermarked perusal copy, adds media (poster png, song files,
+    trailer mp4 under ~/Music/Jarvis or ~/Videos/Jarvis), zips it all and copies the kit to Drive
+    Plays/<title>/Production Kit/. Never sells or posts anything."""
+    from studio import playkit
+    a = (action or "status").lower()
+    if a == "status":
+        return playkit.status(title)
+    if a == "save":
+        if text_file:
+            text = _book_inbox_text(text_file)
+        return playkit.save_part(title, part or "", text)
+    if a == "build":
+        return playkit.build(title, media, upload)
+    if a == "read":
+        return playkit.read_part(title, part or "")
+    if a == "endcard":
+        return playkit.endcard((media or [""])[0])
+    raise ValueError("action is status, read, save, endcard or build")
+
+
+@mcp.tool()
+@guarded("play_book_next")
+def play_book_next() -> str:
+    """Plays -> matching books: call FIRST in every scheduled book run. Returns exactly ONE step:
+    START (plan a book from the next play with a Full Script and ask the operator to approve its
+    outline), WAIT (outline not approved yet: reply [SILENT]), REMIND (once a day), WRITE (the next
+    chapter, then [SILENT]), FINISH (listing, build, promo, then report) or NONE ([SILENT]). Do only
+    that step. Never approve an outline yourself."""
+    from studio import playbooks
+    return playbooks.next_step()
+
+
+@mcp.tool()
+@guarded("play_today")
+def play_today() -> str:
+    """What was written today (treatments and scripts) with links to the Google Docs."""
+    from studio import plays
+    return plays.today_summary()
 
 
 class BearerAuth:

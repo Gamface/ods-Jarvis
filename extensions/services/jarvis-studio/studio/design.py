@@ -103,7 +103,7 @@ def image_text(image: str, title: str, subtitle: str | None = None, position: st
     if not re.fullmatch(r"[A-Za-z0-9 ,\-]{1,60}", tf) or not re.fullmatch(r"[A-Za-z0-9 ,\-]{1,60}", sf):
         raise ValueError("Font is serif, sans, mono or a font family name")
     margin = round(w * 0.055)
-    ts = int(title_size or min(h * 0.125, (w - 2 * margin) * 1.75 / max(6, len(title))))
+    ts = int(title_size or min(h * 0.125, (w - 2 * margin) * (1.45 if title.isupper() else 1.75) / max(6, len(title))))  # caps run wider
     ss = max(12, round(ts * 0.33))
     anchor, x = ("middle", w / 2) if pos.endswith("center") else ("start", margin)
     if pos.startswith("top"):
@@ -328,7 +328,10 @@ RASTER = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".gif"}
 DESIGN = {".svg", ".pdf", ".ora", ".kra", ".psd", ".xcf"}
 AUDIO = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".aac"}
 VIDEO = {".mp4", ".mov", ".mkv", ".webm"}
-IMPORT_FROM = [Path.home() / d for d in ("Downloads", "Desktop", "Pictures", "Documents")] + [UPLOADS_HOST]
+GDRIVE_MOUNT = Path.home() / "GoogleDrive"            # rclone mount of the operator's whole Google Drive
+GDRIVE_SYNC = Path.home() / "ods/data/hermes/gdrive"  # Drive "Jarvis" folder, synced both ways (/opt/data/gdrive)
+RCLONE = shutil.which("rclone") or str(Path.home() / ".local/bin/rclone")
+IMPORT_FROM = [Path.home() / d for d in ("Downloads", "Desktop", "Pictures", "Documents")] + [UPLOADS_HOST, GDRIVE_MOUNT]
 MAX_IMPORT = 500 * 1024 * 1024
 
 
@@ -461,7 +464,35 @@ FIND_ROOTS = {
     "desktop": [Path.home() / "Desktop"],
     "pictures": [Path.home() / "Pictures"],
     "uploads": [UPLOADS_HOST],
+    "gdrive-jarvis": [GDRIVE_SYNC],
+    "gdrive": [],   # the whole Drive: listed with rclone (fast), not walked through the mount
 }
+_GDRIVE_CACHE: dict = {"at": 0.0, "rows": []}
+
+
+def _gdrive_rows() -> list[tuple[float, int, Path]]:
+    """Every file in the operator's Google Drive (6 folders deep), as (mtime, size, ~/GoogleDrive path).
+    One bulk Drive listing takes a few seconds; it's cached for 5 minutes."""
+    import datetime as _dt
+    import time as _time
+    if _time.time() - _GDRIVE_CACHE["at"] < 300:
+        return _GDRIVE_CACHE["rows"]
+    r = subprocess.run([RCLONE, "lsf", "gdrive:", "-R", "--fast-list", "--files-only", "--max-depth", "6",
+                        "--format", "tsp", "--separator", "\t"], capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        raise RuntimeError("Google Drive listing failed: " + (r.stderr.strip().splitlines() or ["?"])[-1][:300])
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            m = _dt.datetime.strptime(parts[0][:19], "%Y-%m-%d %H:%M:%S").timestamp()
+            rows.append((m, int(parts[1] or 0), GDRIVE_MOUNT / parts[2]))
+        except ValueError:
+            continue
+    _GDRIVE_CACHE.update(at=_time.time(), rows=rows)
+    return rows
 SKIP_DIRS = {"cache", ".git", "__pycache__", "node_modules", "previews", ".venv"}
 
 
@@ -477,6 +508,14 @@ def find_files(query: str = "", where: str = "studio", kind: str = "any", limit:
     words = [w for w in (query or "").lower().split() if w]
     hits = []
     for place in places:
+        if place == "gdrive":
+            for m, size, p in _gdrive_rows():
+                if exts and p.suffix.lower() not in exts:
+                    continue
+                if words and not all(w in str(p.relative_to(GDRIVE_MOUNT)).lower() for w in words):
+                    continue
+                hits.append((m, size, p))
+            continue
         for root in FIND_ROOTS[place]:
             if not root.exists():
                 continue
@@ -506,5 +545,5 @@ def find_files(query: str = "", where: str = "studio", kind: str = "any", limit:
     lines = [f"{_dt.datetime.fromtimestamp(m):%Y-%m-%d %H:%M}  {s / 1e6:7.1f} MB  {p}" for m, s, p in hits[:limit]]
     more = f"\n(+{len(hits) - limit} more; narrow the query)" if len(hits) > limit else ""
     note = ("\nFiles outside the Studio folders: bring them in with studio_import_file before using other tools."
-            if where not in ("studio", "uploads") else "")
+            if where not in ("studio", "uploads", "gdrive-jarvis") else "")
     return f"{len(hits)} file(s), newest first:\n" + "\n".join(lines) + more + note
