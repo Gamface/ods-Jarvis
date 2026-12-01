@@ -910,6 +910,17 @@ def play_book_next() -> str:
 
 
 @mcp.tool()
+@guarded("book_series_next")
+def book_series_next() -> str:
+    """Book series (nonfiction, about one book a day): call FIRST in every scheduled series run.
+    Returns exactly ONE step: WRITE (the next chapter, then [SILENT]), FINISH (listing + build, then
+    a short report), CHECK (build status, [SILENT]), WAIT/REST/NONE ([SILENT]). Do only that step.
+    Never approve an outline yourself; never publish or list anything for sale."""
+    from studio import series
+    return series.next_step()
+
+
+@mcp.tool()
 @guarded("play_today")
 def play_today() -> str:
     """What was written today (treatments and scripts) with links to the Google Docs."""
