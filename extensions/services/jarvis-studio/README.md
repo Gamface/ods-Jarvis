@@ -131,3 +131,19 @@ Add the entry the script prints to `~/ods/data/hermes/config.yaml` under `mcp_se
 
 `scripts/nomad_ai_relay.py` (user unit `nomad-ai-relay.service`) lets Project NOMAD's AI chat use the same OpenRouter model as Hermes. NOMAD can't send an API key, so the relay listens only on NOMAD's Docker network gateway (`172.18.0.1:8765`), adds `OPENROUTER_API_KEY` from Hermes's `.env` and pins the model to Hermes's `model.default`. In NOMAD, the remote AI URL is `http://172.18.0.1:8765` (set via `POST /api/ollama/configure-remote`). Install: `sed "s#@HERE@#$PWD#g" nomad-ai-relay.service > ~/.config/systemd/user/nomad-ai-relay.service && systemctl --user enable --now nomad-ai-relay`.
 
+
+## Import spike (`studio/ingest.py`)
+
+`python -m studio.ingest <url-or-path> [--title T] [--language en]` turns a webpage, YouTube
+link, PDF, DOCX or audio/video file into one package in `~/Documents/Jarvis/imports/<title>/`:
+`package.json` (title, source, metadata, sections with a `ref` back into the source: page,
+paragraph, table, URL block or timestamp), `text.md` (each passage tagged `[src:sN]`) and
+`images/`. YouTube uses the uploader's captions, then the original auto track, then Whisper.
+Not yet: OCR for scanned PDFs, Google Docs links, pages that need JavaScript, Word tables in place.
+
+### Content to book (`studio/importer.py`)
+Tools: `import_source` (background job) → `import_read` → `import_propose` (outline chapters carry
+`sources: "s3-s9"`) → operator approves on the dashboard's **⇪ Import** tab (or says yes and Jarvis
+calls `import_approve`) → an approved ebook / lead-magnet book project with the package copied to
+`<book>/sources/`. `book_context` adds each chapter's linked passages; `book_write` lists quoted
+passages that aren't word for word in the source. Show notes and marketing packs: not built yet.

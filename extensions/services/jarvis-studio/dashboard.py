@@ -38,6 +38,7 @@ from studio import jobqueue
 from studio.video import explainer
 from studio.books import build as book_build
 from studio.books import project as books
+from studio import importer
 from studio.video.common import VIDEO_OUT, vaapi_ok
 from studio.config import (safe_name, ACESTEP_DIR, BASIC_PITCH, MOSS_DIR, OUT_ROOT, STEMDECK_URL,
                            out_dir)
@@ -181,7 +182,8 @@ WORKFLOWS = {
         a["video"], a.get("style") or "bottom", bool(a.get("burn", True)), a.get("language") or None)),
 }
 
-ROOTS = {"music": OUT_ROOT, "video": VIDEO_OUT, "books": books.BOOKS_OUT}
+ROOTS = {"music": OUT_ROOT, "video": VIDEO_OUT, "books": books.BOOKS_OUT,
+         "imports": importer.ingest.IMPORTS_OUT}
 # Paths may contain spaces (song titles); they end at a newline or a " (" note.
 PATH_RE = re.compile("(?:" + "|".join(re.escape(str(r)) for r in ROOTS.values()) +
                      r")/[^\n]+?\.(?:mp4|wav|mp3|png|jpg|pdf|mid|lrc|txt|aup3|ardour|otio|srt)\b")
@@ -660,6 +662,89 @@ async def api_photos(request):
     return ok(await anyio.to_thread.run_sync(list_photos))
 
 
+MAX_IMPORT_UPLOAD = 500 * 1024 * 1024
+
+
+async def api_imports(request):
+    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] == "import"]
+    return ok(imports=importer.list_imports(), jobs=jobs[:10], folder=str(importer.ingest.IMPORTS_OUT),
+              outputs={k: v["label"] for k, v in importer.OUTPUTS.items()}, later=importer.LATER)
+
+
+async def api_import(request):
+    d, pkg, meta = importer.load(request.query_params.get("name", ""))
+    secs = [{"id": s["id"], "heading": s["heading"], "ref": importer._ref_text(s["ref"]),
+             "words": len(s["text"].split()), "text": s["text"]} for s in pkg["sections"]]
+    root = importer.ingest.IMPORTS_OUT.resolve()
+    imgs = ["imports/" + str((d / i["file"]).resolve().relative_to(root)) for i in pkg.get("images", [])[:24]]
+    p = meta.get("proposal")
+    outline_text = "\n".join(f"{i}. {o['title']}" + (f" — {o['summary']}" if o["summary"] else "")
+                             + f" [sources: {importer._compact(o['sources'])}]"
+                             for i, o in enumerate(p["outline"], 1)) if p else ""
+    return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"],
+              stats=pkg["stats"], warnings=pkg.get("warnings", []), sections=secs, images=imgs,
+              status=meta.get("status", "imported"), status_text=importer.STATUS_TEXT.get(meta.get("status"), ""),
+              output=meta.get("output", "ebook"), proposal=p, outline_text=outline_text, book=meta.get("book"),
+              folder=str(d))
+
+
+async def api_import_add(request):
+    data = await body(request)
+    src = importer.check_source(str(data.get("source", "")))
+    output = importer._output(data.get("output"))
+    title = (data.get("title") or "").strip() or None
+    job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
+                       {"source": src, "output": output, "title": title, "via": "dashboard"}, via="dashboard")
+    audit("import_add", source=src, output=output)
+    return ok(message="Importing… " + jobqueue.summary(job).split("\n")[0], job=job["id"])
+
+
+async def api_import_upload(request):
+    # Multipart, so no JSON check; the X-Jarvis header still blocks other websites.
+    if request.headers.get("x-jarvis") != "1":
+        raise PermissionError("missing X-Jarvis header")
+    from studio.design import UPLOADS_HOST
+    form = await request.form(max_files=1, max_part_size=MAX_IMPORT_UPLOAD)
+    item = form.get("file")
+    if item is None or not getattr(item, "filename", ""):
+        raise ValueError("No file sent")
+    ext = Path(item.filename).suffix.lower()
+    if ext not in {".pdf", ".docx"} | importer.ingest.MEDIA_EXT:
+        raise ValueError("Upload a PDF, Word (.docx), audio or video file")
+    folder = UPLOADS_HOST / "imports"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{safe_name(Path(item.filename).stem)[:80] or 'upload'}{ext}"
+    n = 2
+    while dest.exists():
+        dest = folder / f"{safe_name(Path(item.filename).stem)[:80]}-{n}{ext}"
+        n += 1
+    with dest.open("wb") as f:
+        while chunk := await item.read(1 << 20):
+            f.write(chunk)
+    audit("import_upload", file=dest.name)
+    return ok(path=str(dest), message=f"Uploaded {item.filename}")
+
+
+async def api_import_action(request):
+    data = await body(request)
+    name, action = data.get("name", ""), data.get("action")
+    if action == "approve":
+        b = importer.approve(name, (data.get("title") or "").strip() or None)
+        audit("import_approve", name=name, book=b["title"])
+        return ok(message=f"Approved: the book '{b['title']}' is ready for Jarvis to write.", book=b["title"])
+    if action == "outline":
+        importer.set_outline_text(name, data.get("outline", ""))
+        return ok(message="Outline saved.")
+    if action == "output":
+        d, pkg, meta = importer.load(name)
+        if meta.get("status") == "approved":
+            raise ValueError("Already approved; the book exists.")
+        meta["output"] = importer._output(data.get("output"))
+        importer._save_meta(d, meta)
+        return ok(message=f"Output set to {importer.OUTPUTS[meta['output']]['label']}.")
+    raise ValueError("unknown action")
+
+
 async def api_photos_upload(request):
     # Multipart, so no JSON check; the X-Jarvis header still blocks other websites.
     if request.headers.get("x-jarvis") != "1":
@@ -828,6 +913,11 @@ routes = [
     Route("/api/book", api_book),
     Route("/api/book/new", api_book_new, methods=["POST"]),
     Route("/api/book/action", api_book_action, methods=["POST"]),
+    Route("/api/imports", api_imports),
+    Route("/api/import", api_import),
+    Route("/api/import/add", api_import_add, methods=["POST"]),
+    Route("/api/import/upload", api_import_upload, methods=["POST"]),
+    Route("/api/import/action", api_import_action, methods=["POST"]),
     Route("/api/photos", api_photos),
     Route("/api/photos/upload", api_photos_upload, methods=["POST"]),
     Route("/api/photos/import", api_photos_import, methods=["POST"]),

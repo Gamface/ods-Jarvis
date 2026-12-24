@@ -169,6 +169,14 @@ def set_plan(title: str, plan: str | None = None, outline=None, characters=None,
         b["target_words"] = max(20, min(int(target_words), 8000))
     if outline is not None:
         new = _clean_outline(outline)
+        old = b.get("outline") or []
+        for i, item in enumerate(new):  # keep source links when Jarvis re-sends an outline without them
+            if "sources" not in item:
+                same = next((o for o in old if o.get("title") == item["title"] and o.get("sources")), None)
+                if same is None and i < len(old) and old[i].get("sources"):
+                    same = old[i]
+                if same is not None:
+                    item["sources"] = same["sources"]
         if new != b.get("outline"):
             b["outline"] = new
             b["approved"] = False  # a changed outline needs a fresh look
@@ -249,6 +257,10 @@ def _clean_outline(outline) -> list[dict]:
         item = {"title": t, "summary": s}
         if o.get("picture"):
             item["picture"] = str(o["picture"]).strip()[:600]
+        src = o.get("sources")
+        if src:  # source-section ids from an imported package (content-to-book)
+            src = src if isinstance(src, list) else re.split(r"[,\s]+", str(src))
+            item["sources"] = [str(x).strip() for x in src if re.fullmatch(r"s\d+", str(x).strip())][:400]
         out.append(item)
     return out
 
@@ -354,6 +366,11 @@ def context(title: str, chapter: int | None = None, budget: int = 22_000) -> str
             near.append(f"{r['n']}. {r['title']}")
     notes = [f"{r['n']}: {r['notes']}" for r in rows[:chapter - 1] if r["notes"]]
     prev = rows[chapter - 2]["text"] if chapter > 1 else ""
+    src_text = ""
+    if b.get("source_package"):
+        from ..importer import chapter_sources
+        src_text = chapter_sources(b, chapter)
+        budget += len(src_text)
     # trim the biggest pieces until it fits
     plan_cap, notes_n, prev_n = 6000, 12, 350
     while True:
@@ -365,6 +382,8 @@ def context(title: str, chapter: int | None = None, budget: int = 22_000) -> str
             body.append("CONTINUITY NOTES SO FAR:\n" + "\n".join(notes[-notes_n:]))
         if prev:
             body.append(f"END OF {unit.upper()} {chapter - 1}:\n" + _tail(prev, prev_n))
+        if src_text:
+            body.append(src_text)
         if cur["text"]:
             body.append(f"ALREADY WRITTEN IN {unit.upper()} {chapter} ({cur['words']} words), continue from:\n"
                         + _tail(cur["text"], 250))

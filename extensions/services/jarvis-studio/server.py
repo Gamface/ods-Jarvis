@@ -715,6 +715,7 @@ def book_write(title: str, chapter: int | None = None, text: str = "", notes: st
     b = books.write(title, chapter, text, notes, append, chapter_title, picture, image, new_picture)
     c = b["chapters"][chapter - 1]
     target = b["target_words"]
+    unquoted = importer.check_quotes(b, c.get("text", "")) if b.get("source_package") else []
     left = [r["n"] for r in books.chapter_rows(b) if r["words"] < max(10, target * 0.7)]
     msg = f"Saved {'page' if b['kind'] == 'picture' else 'chapter'} {chapter}: {c['words']} words"
     if b["kind"] != "picture":
@@ -723,6 +724,11 @@ def book_write(title: str, chapter: int | None = None, text: str = "", notes: st
             msg += ". It's short: call book_context and keep going with append=True"
     msg += "." + (f" Still to write: {', '.join(map(str, left[:15]))}." if left else
                   " Everything is written: book_listing for the KDP listing, then book_build.")
+    if unquoted:
+        msg += ("\nCHECK QUOTES: these quoted passages are not word for word in the source. Any that "
+                "claim to quote the source must match it exactly (or become a paraphrase without quote "
+                "marks); your own example lines and prompts are fine, leave those as they are: "
+                + " | ".join(f'"{q}"' for q in unquoted[:6]))
     return msg
 
 
@@ -918,6 +924,75 @@ def book_series_next() -> str:
     Never approve an outline yourself; never publish or list anything for sale."""
     from studio import series
     return series.next_step()
+
+
+# --- content to book: import a source, propose an outline, user approves ------
+from studio import importer  # noqa: E402  (registers the "import" job)
+
+
+@mcp.tool()
+@guarded("import_source")
+def import_source(source: str, output: str = "ebook", title: str | None = None,
+                  language: str | None = None) -> str:
+    """CONTENT TO BOOK, step 1: import a webpage or YouTube link, a PDF, a Word file (.docx) or an
+    audio/video recording so it can become a book. Runs in the background (recordings are
+    transcribed locally with Whisper); returns a job id: check it with studio_jobs. output:
+    ebook or lead_magnet (show notes and marketing packs aren't built yet). Files: host paths
+    from studio_find_files, or /opt/data/uploads/... for dashboard uploads. Only import material
+    the operator owns or has the right to reuse. Then: import_read, import_propose, and WAIT for
+    the operator to approve (dashboard Import tab or import_approve after they say yes)."""
+    src = importer.check_source(source)
+    importer._output(output)
+    job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
+                       {"source": src, "output": output, "title": title, "language": language})
+    return f"Queued import of {src}.\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
+
+
+@mcp.tool()
+@guarded("import_list")
+def import_list() -> str:
+    """Imported sources (content to book) with their status: imported, proposed, approved."""
+    rows = importer.list_imports()
+    if not rows:
+        return "No imports yet. Use import_source."
+    return "\n".join(f"- {r['name']}: {r['kind']}, {r['words']} words, {r['images']} images — "
+                     f"{importer.STATUS_TEXT.get(r['status'], r['status'])}"
+                     + (f" (book: {r['book']})" if r.get("book") else "") for r in rows[:30])
+
+
+@mcp.tool()
+@guarded("import_read")
+def import_read(name: str, sections: str | None = None) -> str:
+    """CONTENT TO BOOK, step 2: read an imported source. Every passage has an id like [s12 p.4] or
+    [s7 2:10-4:05] (page, timestamp, paragraph). Without sections you get an overview and the text
+    from the start; pass sections="s40-s80" for more. Read all of it before proposing."""
+    return importer.read(name, sections)
+
+
+@mcp.tool()
+@guarded("import_propose")
+def import_propose(name: str, title: str, outline: list | str, audience: str = "", promise: str = "",
+                   subtitle: str = "", output: str | None = None, author: str = "", notes: str = "") -> str:
+    """CONTENT TO BOOK, step 3: propose the book. outline: a list of {"title", "summary",
+    "sources": "s3-s9, s14"}: the passages each chapter draws on (every chapter should have some).
+    audience: who it's for. promise: what the reader gets. notes: tone, what to cut (ads, small
+    talk, repetition), anything the operator asked for. Then SHOW the proposal to the operator and
+    stop: they approve it on the dashboard's Import tab or tell you to, and only then call
+    import_approve. Never approve on your own."""
+    meta = importer.propose(name, title, outline, audience, promise, subtitle, output, author, notes)
+    return ("Proposal saved, waiting for the operator's approval (dashboard: Import tab).\n\n"
+            + importer.proposal_view(meta["proposal"]))
+
+
+@mcp.tool()
+@guarded("import_approve")
+def import_approve(name: str, title: str | None = None, author: str | None = None) -> str:
+    """CONTENT TO BOOK, step 4: ONLY after the operator said yes to the proposal in this chat.
+    Creates the book project with the outline approved and each chapter linked to its source
+    passages; book_context then shows those passages while you write."""
+    b = importer.approve(name, title, author)
+    return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved). "
+            f"Write it with book_context + book_write, chapter by chapter.")
 
 
 @mcp.tool()

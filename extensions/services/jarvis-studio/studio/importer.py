@@ -1,0 +1,418 @@
+"""Content-to-book: imported source packages -> proposal -> approved Jarvis book project.
+
+Flow
+  1. ingest.ingest(source)  -> package folder (package.json, text.md, images/)   [background job]
+  2. Jarvis reads it (read), then proposes title, audience, promise and an outline whose
+     chapters name the source sections they draw on (propose). Status: awaiting approval.
+  3. The user approves it on the dashboard or in chat (approve) -> a book project is created
+     with the outline already approved and each chapter linked to its source passages.
+  4. book_context then hands Jarvis the linked passages for each chapter, and book_write warns
+     when a quotation isn't found word for word in the sources.
+
+Each package folder also gets an import.json with the requested output and the proposal.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+import shutil
+from pathlib import Path
+
+from . import ingest, jobqueue
+from .books import project as books
+
+OUTPUTS = {
+    "ebook": {"label": "Ebook", "kind": "ebook", "target_words": 1500, "chapters": (5, 15)},
+    "lead_magnet": {"label": "Lead magnet", "kind": "ebook", "target_words": 700, "chapters": (3, 7)},
+}
+LATER = {"show_notes": "Show notes", "marketing_pack": "Marketing pack"}
+OUTPUT_ALIASES = {"book": "ebook", "lead-magnet": "lead_magnet", "leadmagnet": "lead_magnet",
+                  "guide": "lead_magnet", "checklist": "lead_magnet"}
+STATUS_TEXT = {"imported": "Imported: ask Jarvis to propose an outline",
+               "proposed": "Outline proposed: waiting for your approval",
+               "approved": "Approved: book project created"}
+
+
+def _now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _output(o: str | None) -> str:
+    o = (o or "ebook").strip().lower().replace(" ", "_")
+    o = OUTPUT_ALIASES.get(o, o)
+    if o not in OUTPUTS and o not in LATER:   # "Lead magnet: a 12-page PDF workbook" and the like
+        o = next((k for k, words in (("lead_magnet", ("lead", "magnet", "workbook", "checklist", "guide")),
+                                      ("show_notes", ("show_notes", "show notes")),
+                                      ("marketing_pack", ("marketing",)), ("ebook", ("book",)))
+                  if any(w in o.replace("_", " ") or w in o for w in words)), o)
+    if o in LATER:
+        raise ValueError(f"{LATER[o]} isn't built yet; for now choose ebook or lead_magnet.")
+    if o not in OUTPUTS:
+        raise ValueError(f"output must be one of {', '.join(OUTPUTS)}")
+    return o
+
+
+# ------------------------------------------------------------------ packages
+
+def _dir(name: str) -> Path:
+    """Package folder by folder name or title (case-insensitive), never outside IMPORTS_OUT."""
+    root = ingest.IMPORTS_OUT
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Say which import (its name from import_list).")
+    p = Path(name).expanduser()
+    if p.is_absolute() and p.parent == root and (p / "package.json").exists():
+        return p
+    cand = root / name
+    if "/" not in name and (cand / "package.json").exists():
+        return cand
+    for d in sorted(root.glob("*/package.json")):
+        try:
+            if json.loads(d.read_text())["title"].lower() == name.lower() or d.parent.name.lower() == name.lower():
+                return d.parent
+        except (ValueError, KeyError):
+            continue
+    raise FileNotFoundError(f"No import called '{name}'. import_list shows them.")
+
+
+def load(name: str) -> tuple[Path, dict, dict]:
+    d = _dir(name)
+    pkg = json.loads((d / "package.json").read_text())
+    st = d / "import.json"
+    meta = json.loads(st.read_text()) if st.exists() else {"status": "imported", "output": "ebook"}
+    return d, pkg, meta
+
+
+def _save_meta(d: Path, meta: dict) -> None:
+    meta["updated"] = _now()
+    tmp = d / "import.json.tmp"
+    tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+    tmp.replace(d / "import.json")
+
+
+def check_source(source: str) -> str:
+    """URLs pass; files must be in the operator's own folders (container paths are mapped)."""
+    source = (source or "").strip()
+    if re.match(r"https?://", source):
+        return source
+    if not source:
+        raise ValueError("Give a web link, or the path of a PDF, Word file or recording.")
+    from .design import IMPORT_FROM, _host_path
+    roots = IMPORT_FROM + [Path.home() / "Music", Path.home() / "Videos", Path.home() / "ods/data/hermes/books-inbox",
+                           Path.home() / "ods/data/hermes/gdrive"]
+    src = _host_path(source)
+    if not any(src.is_relative_to(r.resolve()) for r in roots if r.exists()):
+        raise ValueError("Import files from ~/Downloads, ~/Desktop, ~/Documents, ~/Pictures, ~/Music, "
+                         "~/Videos, Google Drive or the dashboard uploads.")
+    if not src.is_file():
+        raise FileNotFoundError(f"No file at {src}")
+    return str(src)
+
+
+def run_import(source: str, output: str | None = None, title: str | None = None,
+               language: str | None = None, via: str = "jarvis") -> Path:
+    output = _output(output)
+    source = check_source(source)
+    d = ingest.ingest(source, title, language)
+    _save_meta(d, {"status": "imported", "output": output, "via": via, "created": _now()})
+    return d
+
+
+def list_imports() -> list[dict]:
+    root = ingest.IMPORTS_OUT
+    out = []
+    for f in sorted(root.glob("*/package.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            d, pkg, meta = load(str(f.parent))
+        except (ValueError, KeyError, FileNotFoundError):
+            continue
+        out.append({"name": d.name, "title": pkg["title"], "kind": pkg["source"]["kind"],
+                    "uri": pkg["source"]["uri"], "words": pkg["stats"]["words"],
+                    "sections": pkg["stats"]["sections"], "images": pkg["stats"]["images"],
+                    "imported": pkg["imported"], "status": meta.get("status", "imported"),
+                    "output": meta.get("output", "ebook"), "book": meta.get("book"),
+                    "warnings": pkg.get("warnings", [])})
+    return out
+
+
+def _ref_text(ref: dict) -> str:
+    if "page" in ref:
+        return f"p.{ref['page']}"
+    if "time" in ref:
+        return ref["time"]
+    if "paragraphs" in ref:
+        return f"¶{ref['paragraphs']}"
+    if "paragraph" in ref:
+        return f"¶{ref['paragraph']}"
+    if "table" in ref:
+        return f"table {ref['table']}"
+    if "block" in ref:
+        return f"block {ref['block']}"
+    return ""
+
+
+def _sid_range(spec) -> list[str]:
+    """'s3-s7, s9' or ['s3', 's4'] -> ids."""
+    if isinstance(spec, (list, tuple)):
+        spec = ",".join(str(x) for x in spec)
+    ids = []
+    for part in re.split(r"[,\s]+", str(spec or "")):
+        m = re.fullmatch(r"s?(\d+)(?:-s?(\d+))?", part.strip().lower())
+        if m:
+            a, b = int(m[1]), int(m[2] or m[1])
+            ids += [f"s{i}" for i in range(min(a, b), min(max(a, b), min(a, b) + 400) + 1)]
+    return ids
+
+
+def outline_view(pkg: dict) -> str:
+    """Headings and the first words of each section, for a quick overview."""
+    lines = []
+    for s in pkg["sections"]:
+        r = _ref_text(s["ref"])
+        if s["heading"]:
+            lines.append(f"{s['id']} {'#' * max(1, s['level'])} {s['heading']} ({r})")
+        if s["text"]:
+            lines.append(f"{s['id']}   {len(s['text'].split())} words ({r}): {s['text'][:90]}…")
+    return "\n".join(lines)
+
+
+def read(name: str, sections=None, max_chars: int = 18_000) -> str:
+    """Package text with section ids, for Jarvis. No sections: overview first, then text from the
+    start until max_chars; next call continues with sections='sN-...'."""
+    d, pkg, meta = load(name)
+    want = set(_sid_range(sections)) if sections else None
+    head = [f"IMPORT: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})",
+            f"{pkg['stats']['words']} words, {pkg['stats']['sections']} sections, "
+            f"{pkg['stats']['images']} images; status: {STATUS_TEXT.get(meta.get('status'), meta.get('status'))}; "
+            f"wanted output: {OUTPUTS.get(meta.get('output'), {}).get('label', meta.get('output'))}"]
+    md = {k: v for k, v in pkg["metadata"].items() if k not in ("sha256", "description")}
+    if md:
+        head.append("metadata: " + ", ".join(f"{k}={v}" for k, v in md.items()))
+    if pkg.get("warnings"):
+        head.append("warnings: " + "; ".join(pkg["warnings"]))
+    out, used, last = list(head), sum(map(len, head)), None
+    if want is None and pkg["stats"]["sections"] > 12:
+        ov = outline_view(pkg)
+        ov = ov if len(ov) < max_chars // 3 else ov[:max_chars // 3] + "\n…"
+        out += ["", "OVERVIEW:", ov]
+        used += len(ov)
+    out += ["", "TEXT:"]
+    for s in pkg["sections"]:
+        if want is not None and s["id"] not in want:
+            continue
+        chunk = (f"[{s['id']} {_ref_text(s['ref'])}]" + (f" ## {s['heading']}" if s["heading"] else "")
+                 + (f"\n{s['text']}" if s["text"] else ""))
+        if used + len(chunk) > max_chars and last is not None:
+            n = int(s["id"][1:])
+            out.append(f"\n… more: import_read('{d.name}', sections='s{n}-s{n + 60}')")
+            break
+        out.append(chunk)
+        used += len(chunk)
+        last = s["id"]
+    if meta.get("proposal"):
+        out += ["", "CURRENT PROPOSAL:", proposal_view(meta["proposal"], pkg)]
+    return "\n".join(out)
+
+
+# ------------------------------------------------------------------ proposals
+
+def propose(name: str, title: str, outline, audience: str = "", promise: str = "",
+            subtitle: str = "", output: str | None = None, author: str = "", notes: str = "") -> dict:
+    d, pkg, meta = load(name)
+    if meta.get("status") == "approved":
+        raise PermissionError(f"This import already became the book '{meta.get('book')}'. "
+                              "Change that book with book_plan instead.")
+    output = _output(output or meta.get("output"))
+    if isinstance(outline, str):
+        try:
+            outline = json.loads(outline)
+        except ValueError:
+            raise ValueError('outline must be a list of {"title", "summary", "sources": "s3-s9"}')
+    if not isinstance(outline, list) or not outline:
+        raise ValueError('outline must be a list of {"title", "summary", "sources": "s3-s9"}')
+    ids = {s["id"] for s in pkg["sections"]}
+    clean, missing, unsourced = [], set(), []
+    for i, o in enumerate(outline, 1):
+        if isinstance(o, str):
+            o = {"title": o}
+        src = [x for x in _sid_range(o.get("sources") or o.get("source") or "")]
+        missing |= {x for x in src if x not in ids}
+        src = [x for x in src if x in ids]
+        if not src:
+            unsourced.append(i)
+        clean.append({"title": str(o.get("title") or f"Chapter {i}").strip()[:160],
+                      "summary": str(o.get("summary") or "").strip()[:2000], "sources": src})
+    lo, hi = OUTPUTS[output]["chapters"]
+    title = (title or "").strip()[:120]
+    if not title:
+        raise ValueError("Give the book a title.")
+    meta.update({"status": "proposed", "output": output, "proposal": {
+        "title": title, "subtitle": (subtitle or "").strip()[:200], "audience": (audience or "").strip()[:300],
+        "promise": (promise or "").strip()[:1500], "author": (author or "").strip()[:120],
+        "notes": (notes or "").strip()[:2000], "outline": clean, "proposed": _now()}})
+    _save_meta(d, meta)
+    warn = []
+    if missing:
+        warn.append(f"ignored unknown source ids: {', '.join(sorted(missing, key=lambda x: int(x[1:]))[:10])}")
+    if unsourced:
+        warn.append(f"chapters with no sources (Jarvis would write them from general knowledge): "
+                    f"{', '.join(map(str, unsourced))}")
+    if not lo <= len(clean) <= hi:
+        warn.append(f"a {OUTPUTS[output]['label'].lower()} usually has {lo}-{hi} chapters; this has {len(clean)}")
+    meta["proposal"]["warnings"] = warn
+    _save_meta(d, meta)
+    return meta
+
+
+def proposal_view(p: dict, pkg: dict | None = None) -> str:
+    lines = [f"Title: {p['title']}" + (f" — {p['subtitle']}" if p.get("subtitle") else "")]
+    if p.get("audience"):
+        lines.append(f"Reader: {p['audience']}")
+    if p.get("promise"):
+        lines.append(f"Promise: {p['promise']}")
+    for i, o in enumerate(p["outline"], 1):
+        src = _compact(o["sources"])
+        lines.append(f"{i}. {o['title']} — {o['summary']} [sources: {src or 'none'}]")
+    lines += [f"⚠ {w}" for w in p.get("warnings", [])]
+    return "\n".join(lines)
+
+
+def _compact(ids: list[str]) -> str:
+    nums = sorted({int(x[1:]) for x in ids})
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(f"s{nums[i]}" + (f"-s{nums[j]}" if j > i else ""))
+        i = j + 1
+    return ", ".join(out)
+
+
+def set_outline_text(name: str, text: str) -> dict:
+    """Dashboard edit: one chapter per line, 'Title — summary [sources: s3-s5]'."""
+    d, pkg, meta = load(name)
+    p = meta.get("proposal")
+    if not p:
+        raise ValueError("No proposal yet.")
+    items = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()
+        if not line:
+            continue
+        m = re.search(r"\[sources?:\s*([^\]]*)\]\s*$", line)
+        src = m.group(1) if m else ""
+        line = line[:m.start()].strip() if m else line
+        parts = re.split(r"\s+[—–-]\s+", line, maxsplit=1)
+        items.append({"title": parts[0], "summary": parts[1] if len(parts) > 1 else "", "sources": src})
+    return propose(name, p["title"], items, p.get("audience", ""), p.get("promise", ""),
+                   p.get("subtitle", ""), meta.get("output"), p.get("author", ""), p.get("notes", ""))
+
+
+def approve(name: str, title: str | None = None, author: str | None = None) -> dict:
+    """Turn the approved proposal into a book project (outline approved, chapters linked to sources)."""
+    d, pkg, meta = load(name)
+    p = meta.get("proposal")
+    if not p:
+        raise ValueError("Nothing to approve yet: Jarvis has to propose an outline first.")
+    if meta.get("status") == "approved":
+        return books.load(meta["book"])
+    out = OUTPUTS[meta.get("output", "ebook")]
+    title = (title or p["title"]).strip()
+    brief = p.get("promise") or ""
+    brief += (f"\n\nBuilt from: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})."
+              " Use the linked source passages for facts, examples and quotations; quote word for word.")
+    b = books.create(title, out["kind"], brief.strip(), p.get("audience", ""),
+                     author or p.get("author", ""), target_words=out["target_words"])
+    bd = books.book_dir(b["title"])
+    src_dir = bd / "sources"
+    if src_dir.exists():
+        shutil.rmtree(src_dir)
+    shutil.copytree(d, src_dir, ignore=shutil.ignore_patterns("import.json*"))
+    plan = "\n".join(x for x in [
+        f"Reader: {p['audience']}" if p.get("audience") else "",
+        f"Promise: {p['promise']}" if p.get("promise") else "",
+        f"Output: {out['label']}" + (f" (lead magnet: short, practical, ends with one clear next step)"
+                                     if meta.get("output") == "lead_magnet" else ""),
+        f"Source: {pkg['title']} — {pkg['source']['uri']}",
+        p.get("notes", "")] if x)
+    books.set_plan(b["title"], plan=plan, subtitle=p.get("subtitle") or None,
+                   outline=[{"title": o["title"], "summary": o["summary"], "sources": o["sources"]}
+                            for o in p["outline"]], approve=True)
+    b = books.load(b["title"])
+    b["source_package"] = str(src_dir)
+    books.save(b)
+    meta.update({"status": "approved", "book": b["title"], "approved": _now()})
+    _save_meta(d, meta)
+    return b
+
+
+# ------------------------------------------------------------------ provenance during writing
+
+def _book_pkg(b: dict) -> dict | None:
+    sp = b.get("source_package")
+    if not sp:
+        return None
+    f = Path(sp) / "package.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def chapter_sources(b: dict, chapter: int, budget: int = 9000) -> str:
+    """Source passages linked to a chapter, for book_context."""
+    pkg = _book_pkg(b)
+    if not pkg or not 1 <= chapter <= len(b.get("outline", [])):
+        return ""
+    ids = b["outline"][chapter - 1].get("sources") or []
+    if not ids:
+        return ("SOURCE MATERIAL: none linked to this chapter. Keep to what the earlier chapters and the "
+                "plan establish; don't invent statistics or quotations.")
+    by_id = {s["id"]: s for s in pkg["sections"]}
+    parts, used = [], 0
+    for sid in ids:
+        s = by_id.get(sid)
+        if not s:
+            continue
+        chunk = f"[{sid} {_ref_text(s['ref'])}]" + (f" {s['heading']}" if s["heading"] else "") \
+            + (f"\n{s['text']}" if s["text"] else "")
+        if used + len(chunk) > budget:
+            chunk = chunk[:max(0, budget - used)] + " …"
+            parts.append(chunk)
+            parts.append(f"(more linked passages: import_read('{Path(b['source_package']).name}', "
+                         f"sections='{_compact(ids)}') — the package is in the book's sources/ folder)")
+            break
+        parts.append(chunk)
+        used += len(chunk)
+    return ("SOURCE MATERIAL for this chapter (from " + pkg["title"] + "). Base facts, examples and "
+            "quotations on these passages; any quotation must match the source word for word, and "
+            "credit the speaker or author in the sentence. Rewrite everything else in your own words:\n"
+            + "\n\n".join(parts))
+
+
+def _norm(t: str) -> str:
+    t = t.lower().replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    return re.sub(r"[^a-z0-9']+", " ", t).strip()
+
+
+def check_quotes(b: dict, text: str) -> list[str]:
+    """Quotations (6+ words) in a chapter that don't appear in the source package."""
+    pkg = _book_pkg(b)
+    if not pkg:
+        return []
+    corpus = _norm(" ".join(s["text"] for s in pkg["sections"]))
+    quotes = re.findall(r"[\"“]([^\"”]{25,600})[\"”]", text)
+    bad = []
+    for q in quotes:
+        nq = _norm(q)
+        if len(nq.split()) >= 6 and nq not in corpus:
+            bad.append(q.strip()[:120])
+    return bad
+
+
+@jobqueue.handler("import", "Import")
+def _job(args: dict, progress) -> str:
+    progress("reading the source (recordings take a while to transcribe)", 0.1)
+    d = run_import(args["source"], args.get("output"), args.get("title"), args.get("language"),
+                   args.get("via", "jarvis"))
+    return ingest.summary(d) + (f"\nNext: import_read('{d.name}'), then import_propose.")

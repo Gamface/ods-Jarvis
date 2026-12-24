@@ -114,6 +114,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 
 /* book studio */
+.im-sec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.im-sec p { margin: 4px 0 0; color: var(--ink-2); white-space: pre-wrap; }
+.im-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
+.im-imgs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
 .bk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
 .bk-bar select { flex: 1 1 220px; max-width: 420px; }
 .bk-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; background: var(--panel-2); }
@@ -338,6 +342,7 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
         <button data-mode="video" role="tab">▶ Video studio</button>
         <button data-mode="photo" role="tab">▣ Photo studio</button>
         <button data-mode="book" role="tab">❏ Book studio</button>
+        <button data-mode="import" role="tab">⇪ Import</button>
       </div>
       <span class="hint" id="modeHint">Songs from the library feed both studios.</span>
     </div>
@@ -748,6 +753,27 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
         <div id="bkJobs" class="jobs"></div>
       </div>
     </section>
+    <section class="panel" id="importPanel" hidden>
+      <div class="panel-b">
+        <p class="pane-intro">Turn a webpage, YouTube video, PDF, Word file or recording into a book. Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
+        <div class="row">
+          <div class="field" style="flex:3 1 300px"><label class="f" for="imSource">Web or YouTube link, or a file path</label><input type="text" id="imSource" placeholder="https://… or ~/Downloads/talk.pdf"></div>
+          <div class="field"><label class="f" for="imOutput">Make</label><select id="imOutput"></select></div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:2 1 240px"><label class="f" for="imTitle">Title (optional)</label><input type="text" id="imTitle" placeholder="from the source"></div>
+          <div class="field"><label class="f" for="imFile">…or upload a file</label><input type="file" id="imFile" accept=".pdf,.docx,audio/*,video/*"></div>
+        </div>
+        <div class="actions"><button class="btn primary" id="imGo" type="button">Import</button><span class="hint" id="imHint">Only import material you own or have the right to reuse.</span></div>
+        <h3 class="sub-h">Imports in progress</h3>
+        <div id="imJobs" class="jobs"></div>
+        <div class="bk-bar" style="margin-top:14px">
+          <select id="imSelect" aria-label="Import"><option value="">— pick an import —</option></select>
+          <span class="hint" id="imCount"></span>
+        </div>
+        <div id="imDetail"><div class="empty">Pick an import, or import something above.</div></div>
+      </div>
+    </section>
     <datalist id="videoList"></datalist>
     <datalist id="audioList"></datalist>
   </div>
@@ -956,11 +982,13 @@ for (const id of ["musicPanel", "videoPanel", "photoPanel"]) {
 function setMode(m) {
   $$(".mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
   $("#musicPanel").hidden = m !== "music"; $("#videoPanel").hidden = m !== "video"; $("#photoPanel").hidden = m !== "photo";
-  $("#bookPanel").hidden = m !== "book";
+  $("#bookPanel").hidden = m !== "book"; $("#importPanel").hidden = m !== "import";
   $("#modeHint").textContent = m === "photo" ? "Pictures you make or add here become covers, backgrounds and slides."
-    : m === "book" ? "Jarvis writes; you approve the outline here, then build EPUB, print PDF and KDP files." : "Songs from the library feed both studios.";
+    : m === "book" ? "Jarvis writes; you approve the outline here, then build EPUB, print PDF and KDP files."
+    : m === "import" ? "Sources become book projects after you approve Jarvis's outline." : "Songs from the library feed both studios.";
   if (m === "photo") loadPhotos();
   if (m === "book") setTimeout(loadBooks);
+  if (m === "import") setTimeout(loadImports);
   try { localStorage.setItem("jarvis-mode", m); } catch {}
 }
 $$(".mode button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
@@ -1281,6 +1309,124 @@ $("#bkCreate").onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 setInterval(() => { if (!$("#bookPanel").hidden) loadBooks(); }, 5000);
+/* ---------- Import (content to book) ---------- */
+const im = { name: null, jobStatus: {} };
+async function loadImports() {
+  let r; try { r = await api("/api/imports"); } catch { return; }
+  const out = $("#imOutput");
+  if (!out.options.length) out.replaceChildren(...Object.entries(r.outputs).map(([k, v]) => el("option", { value: k, text: v })),
+    ...Object.entries(r.later).map(([k, v]) => el("option", { value: k, text: v + " (later)", disabled: true })));
+  const sel = $("#imSelect"), cur = im.name || (() => { try { return localStorage.getItem("jarvis-import"); } catch { return null; } })();
+  const st = { imported: "needs an outline", proposed: "waiting for you", approved: "book made" };
+  sel.replaceChildren(el("option", { value: "", text: "— pick an import —" }),
+    ...r.imports.map(x => el("option", { value: x.name, text: `${x.title} · ${x.kind} · ${st[x.status] || x.status}` })));
+  $("#imCount").textContent = r.imports.length ? `${r.imports.length} import${r.imports.length > 1 ? "s" : ""}` : "";
+  const prev = im.jobStatus;
+  im.jobStatus = Object.fromEntries(r.jobs.map(j => [j.id, j.status]));
+  let fresh = null;
+  for (const j of r.jobs) if (prev[j.id] && prev[j.id] !== j.status) {
+    if (j.status === "done") { toast(`Imported: ${j.title}`); fresh = r.imports[0]?.name; }
+    if (j.status === "failed") toast(`Import failed: ${j.title}`, true);
+  }
+  const pick = fresh || (cur && r.imports.some(x => x.name === cur) ? cur
+    : (r.imports.find(x => x.status === "proposed") || r.imports[0])?.name);
+  if (pick && r.imports.some(x => x.name === pick)) { sel.value = pick; if (im.name !== pick || fresh) { im.name = pick; loadImport(); } }
+  $("#imJobs").replaceChildren(...(r.jobs.length ? r.jobs.map(renderQueueJob) : [el("div", { class: "empty", text: "Nothing importing." })]));
+}
+$("#imSelect").onchange = e => { im.name = e.target.value || null; try { localStorage.setItem("jarvis-import", im.name || ""); } catch {} loadImport(); };
+$("#imGo").onclick = async () => {
+  const btn = $("#imGo"), f = $("#imFile").files[0];
+  let source = $("#imSource").value.trim();
+  if (!f && !source) { toast("Paste a link or a path, or choose a file", true); return; }
+  btn.disabled = true;
+  try {
+    if (f) {
+      $("#imHint").textContent = `Uploading ${f.name}…`;
+      const fd = new FormData(); fd.append("file", f);
+      const r = await fetch("/api/import/upload", { method: "POST", headers: { "X-Jarvis": "1" }, body: fd });
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText);
+      source = j.path;
+    }
+    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value });
+    toast(r.message); $("#imSource").value = ""; $("#imFile").value = ""; $("#imTitle").value = "";
+    loadImports();
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; $("#imHint").textContent = "Only import material you own or have the right to reuse."; }
+};
+async function importAction(data) {
+  try { const r = await api("/api/import/action", { name: im.name, ...data }); toast(r.message); await loadImport(); loadImports(); return r; }
+  catch (e) { toast(e.message, true); }
+}
+function copyBtn(text) {
+  return el("button", { class: "btn sm", type: "button", text: "Copy", onclick: () => navigator.clipboard.writeText(text).then(() => toast("Copied: paste it to Jarvis")) });
+}
+async function loadImport() {
+  if (!im.name) { $("#imDetail").replaceChildren(el("div", { class: "empty", text: "Pick an import, or import something above." })); return; }
+  try { localStorage.setItem("jarvis-import", im.name); } catch {}
+  let r; try { r = await api("/api/import?name=" + encodeURIComponent(im.name)); } catch (e) { toast(e.message, true); return; }
+  const outLabel = { ebook: "ebook", lead_magnet: "lead magnet" }[r.output] || r.output;
+  const md = r.metadata, meta = [r.source.kind, md.author || md.channel, md.duration, md.pages && md.pages + " pages",
+    `${r.stats.words} words`, `${r.stats.images} images`, md.transcript].filter(Boolean).join(" · ");
+  const kids = [el("div", { class: "bk-head" }, el("h2", { text: r.title }), el("span", { class: "hint", text: meta }))];
+  kids.push(el("div", { class: "hint" }, "Source: ", /^https?:/.test(r.source.uri)
+    ? el("a", { href: r.source.uri, target: "_blank", rel: "noopener", text: r.source.uri }) : r.source.uri));
+  for (const w of r.warnings) kids.push(el("div", { class: "bk-gate", text: "⚠ " + w }));
+  if (r.status === "imported") {
+    const ask = `Propose a ${outLabel} from the import "${r.name}"`;
+    const outSel = el("select", { onchange: e => importAction({ action: "output", output: e.target.value }) },
+      el("option", { value: "ebook", text: "Ebook" }), el("option", { value: "lead_magnet", text: "Lead magnet" }));
+    outSel.value = r.output;
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: "Next: " }), `ask Jarvis in chat: "${ask}". `, copyBtn(ask),
+      el("span", { class: "hint", text: "  Make: " }), outSel));
+  } else if (r.status === "proposed") {
+    const p = r.proposal;
+    const title = el("input", { type: "text" }); title.value = p.title;
+    const outline = el("textarea", { style: "min-height:180px" }); outline.value = r.outline_text;
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Jarvis proposed a ${outLabel}. ` }),
+      "Check it, change anything, then approve. Nothing is written until you do."));
+    const info = [p.subtitle && ["Subtitle", p.subtitle], p.audience && ["Reader", p.audience], p.promise && ["Promise", p.promise], p.notes && ["Notes", p.notes]].filter(Boolean);
+    kids.push(el("div", { class: "bk-card" },
+      el("div", { class: "field" }, el("label", { class: "f", text: "Title" }), title),
+      ...info.map(([k, v]) => el("div", { class: "hint", style: "margin:4px 0" }, el("b", { text: k + ": " }), v)),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Outline (one chapter per line: title — summary [sources: s3-s9])" }), outline),
+      ...(p.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })),
+      el("div", { class: "actions" },
+        el("button", { class: "btn sm", type: "button", text: "Save outline", onclick: () => importAction({ action: "outline", outline: outline.value }) }),
+        el("button", { class: "btn sm primary", type: "button", text: "Approve and make the book", onclick: async () => {
+          if (outline.value.trim() !== r.outline_text.trim()) await importAction({ action: "outline", outline: outline.value });
+          const res = await importAction({ action: "approve", title: title.value });
+          if (res?.book) { bk.title = res.book; try { localStorage.setItem("jarvis-book", res.book); } catch {} }
+        } }))));
+  } else if (r.status === "approved") {
+    const ask = `Write the next chapter of '${r.book}'`;
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Book created: ${r.book}. ` }), `Ask Jarvis: "${ask}". `, copyBtn(ask), " ",
+      el("button", { class: "btn sm", type: "button", text: "Open in Book studio", onclick: () => {
+        bk.title = r.book; try { localStorage.setItem("jarvis-book", r.book); } catch {} setMode("book"); } })));
+  }
+  const filter = el("input", { type: "text", placeholder: "show passages, e.g. s3-s9 or a word" });
+  const list = el("div");
+  const drawList = () => {
+    const q = filter.value.trim().toLowerCase(); let ids = null;
+    const m = q.match(/^s?(\d+)(?:\s*-\s*s?(\d+))?$/);
+    if (m) { const a = +m[1], b = +(m[2] || m[1]); ids = new Set(); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) ids.add("s" + i); }
+    const rows = r.sections.filter(s => ids ? ids.has(s.id) : !q || (s.heading + " " + s.text).toLowerCase().includes(q)).slice(0, 150);
+    list.replaceChildren(...rows.map(s => el("div", { class: "im-sec" },
+      el("span", { class: "chip", text: `${s.id}${s.ref ? " · " + s.ref : ""}` }),
+      s.heading ? el("b", { text: " " + s.heading }) : "",
+      s.text ? el("p", { text: s.text.length > 700 ? s.text.slice(0, 700) + " …" : s.text }) : "")));
+    if (!rows.length) list.append(el("div", { class: "empty", text: "No passages match." }));
+  };
+  filter.oninput = drawList; drawList();
+  kids.push(el("details", { class: "bk-card", open: false },
+    el("summary", { text: `Source passages (${r.stats.sections})` }), el("div", { class: "field" }, filter), list));
+  if (r.images.length) kids.push(el("details", { class: "bk-card" }, el("summary", { text: `Pictures (${r.images.length})` }),
+    el("div", { class: "im-imgs" }, ...r.images.map(src => el("a", { href: "/files/" + encodeURI(src), target: "_blank", rel: "noopener" },
+      el("img", { src: "/files/" + encodeURI(src), loading: "lazy", alt: "" }))))));
+  kids.push(el("div", { class: "hint", text: "Folder: " + r.folder }));
+  $("#imDetail").replaceChildren(...kids);
+}
+setInterval(() => { if (!$("#importPanel").hidden) loadImports(); }, 5000);
+
 
 /* outputs */
 const IMG_PRESETS = ["album cover, ", "gig poster, ", "video thumbnail, ", "stage backdrop, ", "concept art, "];
