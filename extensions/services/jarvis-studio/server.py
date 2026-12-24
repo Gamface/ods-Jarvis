@@ -937,10 +937,11 @@ def import_source(source: str, output: str = "ebook", title: str | None = None,
     """CONTENT TO BOOK, step 1: import a webpage or YouTube link, a PDF, a Word file (.docx) or an
     audio/video recording so it can become a book. Runs in the background (recordings are
     transcribed locally with Whisper); returns a job id: check it with studio_jobs. output:
-    ebook or lead_magnet (show notes and marketing packs aren't built yet). Files: host paths
+    ebook, lead_magnet, show_notes or marketing_pack (any import can make the others later too). Files: host paths
     from studio_find_files, or /opt/data/uploads/... for dashboard uploads. Only import material
-    the operator owns or has the right to reuse. Then: import_read, import_propose, and WAIT for
-    the operator to approve (dashboard Import tab or import_approve after they say yes)."""
+    the operator owns or has the right to reuse. Then: import_read, and import_propose (books) or
+    import_brief + import_draft (show notes, marketing pack), and WAIT for the operator to approve
+    (dashboard Import tab, or import_approve after they say yes)."""
     src = importer.check_source(source)
     importer._output(output)
     job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
@@ -985,11 +986,53 @@ def import_propose(name: str, title: str, outline: list | str, audience: str = "
 
 
 @mcp.tool()
+@guarded("import_brief")
+def import_brief(name: str, output: str = "show_notes") -> str:
+    """SHOW NOTES / MARKETING PACK, step 1: the exact JSON shape and rules for output=show_notes
+    (summary, chapters with timestamps, takeaways, verified quotes, people, resources) or
+    output=marketing_pack (hooks, social posts per platform, email, blog post, clips to cut, quote
+    cards, SEO). Read the source with import_read too, then import_draft."""
+    from studio import repurpose
+    out = importer._output(output)
+    if out not in repurpose.FOLDERS:
+        return "Books use import_propose; import_brief is for show_notes and marketing_pack."
+    return repurpose.brief(name, out)
+
+
+@mcp.tool()
+@guarded("import_draft")
+def import_draft(name: str, output: str, content: dict | str | None = None,
+                 content_file: str | None = None) -> str:
+    """SHOW NOTES / MARKETING PACK, step 2: save the draft (JSON in import_brief's shape). Quotes
+    and quote cards must be word for word from the source or the save is refused with a list to
+    fix; times must exist in the recording. Renders Markdown + HTML (show notes also a YouTube
+    description; marketing packs also post files, quote-card pictures and a zip). Long JSON:
+    write it to /opt/data/books-inbox/<name>.json with write_file and pass content_file. Saving
+    again replaces the draft. Then show the operator and wait for their approval."""
+    from studio import repurpose
+    out = importer._output(output)
+    if out not in repurpose.FOLDERS:
+        raise ValueError("import_draft is for show_notes and marketing_pack; books use import_propose.")
+    if content is None and not content_file:
+        raise ValueError("Pass content (JSON) or content_file.")
+    res = repurpose.draft(name, out, content, content_file, BOOK_INBOX)
+    return repurpose.summary(res, out)
+
+
+@mcp.tool()
 @guarded("import_approve")
-def import_approve(name: str, title: str | None = None, author: str | None = None) -> str:
-    """CONTENT TO BOOK, step 4: ONLY after the operator said yes to the proposal in this chat.
-    Creates the book project with the outline approved and each chapter linked to its source
-    passages; book_context then shows those passages while you write."""
+def import_approve(name: str, title: str | None = None, author: str | None = None,
+                   output: str | None = None) -> str:
+    """ONLY after the operator said yes in this chat. Default (or output=ebook/lead_magnet): creates
+    the book project from the proposal, outline approved, chapters linked to their source passages
+    (book_context shows them while you write). output=show_notes or marketing_pack: marks that
+    draft approved (final). Never post, send or publish it anywhere yourself."""
+    if output:
+        out = importer._output(output)
+        if out in importer.DOCS:
+            from studio import repurpose
+            repurpose.approve(name, out)
+            return f"{importer.DOCS[out]} approved. The files are in the import's outputs folder."
     b = importer.approve(name, title, author)
     return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved). "
             f"Write it with book_context + book_write, chapter by chapter.")

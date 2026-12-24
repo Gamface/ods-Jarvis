@@ -668,7 +668,7 @@ MAX_IMPORT_UPLOAD = 500 * 1024 * 1024
 async def api_imports(request):
     jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] == "import"]
     return ok(imports=importer.list_imports(), jobs=jobs[:10], folder=str(importer.ingest.IMPORTS_OUT),
-              outputs={k: v["label"] for k, v in importer.OUTPUTS.items()}, later=importer.LATER)
+              outputs=importer.ALL_OUTPUTS, later={})
 
 
 async def api_import(request):
@@ -681,7 +681,15 @@ async def api_import(request):
     outline_text = "\n".join(f"{i}. {o['title']}" + (f" — {o['summary']}" if o["summary"] else "")
                              + f" [sources: {importer._compact(o['sources'])}]"
                              for i, o in enumerate(p["outline"], 1)) if p else ""
-    return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"],
+    drafts = {}
+    for k, label in importer.DOCS.items():
+        dr = dict(meta.get("drafts", {}).get(k) or {})
+        if dr:
+            dr["files"] = ["imports/" + str((d / f).resolve().relative_to(root)) for f in dr.get("files", [])
+                           if (d / f).exists()]
+            dr["preview"] = next((f for f in dr["files"] if f.endswith(".html")), None)
+        drafts[k] = {"label": label, **dr}
+    return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"], drafts=drafts,
               stats=pkg["stats"], warnings=pkg.get("warnings", []), sections=secs, images=imgs,
               status=meta.get("status", "imported"), status_text=importer.STATUS_TEXT.get(meta.get("status"), ""),
               output=meta.get("output", "ebook"), proposal=p, outline_text=outline_text, book=meta.get("book"),
@@ -732,6 +740,12 @@ async def api_import_action(request):
         b = importer.approve(name, (data.get("title") or "").strip() or None)
         audit("import_approve", name=name, book=b["title"])
         return ok(message=f"Approved: the book '{b['title']}' is ready for Jarvis to write.", book=b["title"])
+    if action == "approve_draft":
+        from studio import repurpose
+        out = importer._output(data.get("output"))
+        repurpose.approve(name, out)
+        audit("import_approve_draft", name=name, output=out)
+        return ok(message=f"{importer.DOCS[out]} approved: ready to use.")
     if action == "outline":
         importer.set_outline_text(name, data.get("outline", ""))
         return ok(message="Outline saved.")
@@ -739,7 +753,7 @@ async def api_import_action(request):
         d, pkg, meta = importer.load(name)
         if meta.get("status") == "approved":
             raise ValueError("Already approved; the book exists.")
-        meta["output"] = importer._output(data.get("output"))
+        meta["output"] = importer._output(data.get("output"), book_only=True)
         importer._save_meta(d, meta)
         return ok(message=f"Output set to {importer.OUTPUTS[meta['output']]['label']}.")
     raise ValueError("unknown action")

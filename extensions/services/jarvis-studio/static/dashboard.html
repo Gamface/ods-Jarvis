@@ -116,6 +116,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 /* book studio */
 .im-sec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .im-sec p { margin: 4px 0 0; color: var(--ink-2); white-space: pre-wrap; }
+.im-prev { width: 100%; height: 460px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin: 8px 0; }
+.im-files { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
 .im-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
 .im-imgs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
 .bk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
@@ -1371,11 +1373,13 @@ async function loadImport() {
   kids.push(el("div", { class: "hint" }, "Source: ", /^https?:/.test(r.source.uri)
     ? el("a", { href: r.source.uri, target: "_blank", rel: "noopener", text: r.source.uri }) : r.source.uri));
   for (const w of r.warnings) kids.push(el("div", { class: "bk-gate", text: "⚠ " + w }));
+  const bookOut = r.output in { ebook: 1, lead_magnet: 1 } ? r.output : "ebook";
+  kids.push(el("h3", { class: "sub-h", text: "Book" }));
   if (r.status === "imported") {
-    const ask = `Propose a ${outLabel} from the import "${r.name}"`;
+    const ask = `Propose a ${{ ebook: "ebook", lead_magnet: "lead magnet" }[bookOut]} from the import "${r.name}"`;
     const outSel = el("select", { onchange: e => importAction({ action: "output", output: e.target.value }) },
       el("option", { value: "ebook", text: "Ebook" }), el("option", { value: "lead_magnet", text: "Lead magnet" }));
-    outSel.value = r.output;
+    outSel.value = bookOut;
     kids.push(el("div", { class: "bk-gate" }, el("b", { text: "Next: " }), `ask Jarvis in chat: "${ask}". `, copyBtn(ask),
       el("span", { class: "hint", text: "  Make: " }), outSel));
   } else if (r.status === "proposed") {
@@ -1403,6 +1407,22 @@ async function loadImport() {
       el("button", { class: "btn sm", type: "button", text: "Open in Book studio", onclick: () => {
         bk.title = r.book; try { localStorage.setItem("jarvis-book", r.book); } catch {} setMode("book"); } })));
   }
+  for (const [key, dr] of Object.entries(r.drafts || {})) {
+    kids.push(el("h3", { class: "sub-h", text: dr.label }));
+    const askWrite = `Write ${key === "show_notes" ? "show notes" : "a marketing pack"} for the import "${r.name}"`;
+    if (!dr.status) { kids.push(el("div", { class: "hint" }, `Ask Jarvis: "${askWrite}". `, copyBtn(askWrite))); continue; }
+    const when = dr.saved ? new Date(dr.saved).toLocaleString() : "";
+    const head = dr.status === "approved"
+      ? el("div", { class: "hint" }, el("b", { text: "Approved. " }), `Saved ${when}. Ready to use.`)
+      : el("div", { class: "bk-gate" }, el("b", { text: "Draft waiting for you. " }), `Saved ${when}. Read it, ask Jarvis for changes in chat, or approve it. `,
+          el("button", { class: "btn sm primary", type: "button", text: "Approve", onclick: () => importAction({ action: "approve_draft", output: key }) }));
+    const box = el("div", { class: "bk-card" }, head,
+      ...(dr.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })));
+    if (dr.preview) box.append(el("iframe", { class: "im-prev", src: "/files/" + encodeURI(dr.preview), sandbox: "", title: dr.label + " preview" }));
+    box.append(el("div", { class: "im-files" }, ...dr.files.map(f => el("a", { href: "/files/" + encodeURI(f), target: "_blank", rel: "noopener", text: f.split("/outputs/")[1] || f }))));
+    kids.push(box);
+  }
+  kids.push(el("h3", { class: "sub-h", text: "Source" }));
   const filter = el("input", { type: "text", placeholder: "show passages, e.g. s3-s9 or a word" });
   const list = el("div");
   const drawList = () => {

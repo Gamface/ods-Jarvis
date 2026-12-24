@@ -27,7 +27,8 @@ OUTPUTS = {
     "ebook": {"label": "Ebook", "kind": "ebook", "target_words": 1500, "chapters": (5, 15)},
     "lead_magnet": {"label": "Lead magnet", "kind": "ebook", "target_words": 700, "chapters": (3, 7)},
 }
-LATER = {"show_notes": "Show notes", "marketing_pack": "Marketing pack"}
+DOCS = {"show_notes": "Show notes", "marketing_pack": "Marketing pack"}  # made by repurpose.py
+ALL_OUTPUTS = {**{k: v["label"] for k, v in OUTPUTS.items()}, **DOCS}
 OUTPUT_ALIASES = {"book": "ebook", "lead-magnet": "lead_magnet", "leadmagnet": "lead_magnet",
                   "guide": "lead_magnet", "checklist": "lead_magnet"}
 STATUS_TEXT = {"imported": "Imported: ask Jarvis to propose an outline",
@@ -39,18 +40,18 @@ def _now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def _output(o: str | None) -> str:
+def _output(o: str | None, book_only: bool = False) -> str:
     o = (o or "ebook").strip().lower().replace(" ", "_")
     o = OUTPUT_ALIASES.get(o, o)
-    if o not in OUTPUTS and o not in LATER:   # "Lead magnet: a 12-page PDF workbook" and the like
+    if o not in ALL_OUTPUTS:   # "Lead magnet: a 12-page PDF workbook" and the like
         o = next((k for k, words in (("lead_magnet", ("lead", "magnet", "workbook", "checklist", "guide")),
                                       ("show_notes", ("show_notes", "show notes")),
                                       ("marketing_pack", ("marketing",)), ("ebook", ("book",)))
                   if any(w in o.replace("_", " ") or w in o for w in words)), o)
-    if o in LATER:
-        raise ValueError(f"{LATER[o]} isn't built yet; for now choose ebook or lead_magnet.")
-    if o not in OUTPUTS:
-        raise ValueError(f"output must be one of {', '.join(OUTPUTS)}")
+    if o in DOCS and book_only:
+        raise ValueError(f"{DOCS[o]} isn't a book: use import_brief and import_draft for it.")
+    if o not in ALL_OUTPUTS:
+        raise ValueError(f"output must be one of {', '.join(ALL_OUTPUTS)}")
     return o
 
 
@@ -133,6 +134,7 @@ def list_imports() -> list[dict]:
                     "sections": pkg["stats"]["sections"], "images": pkg["stats"]["images"],
                     "imported": pkg["imported"], "status": meta.get("status", "imported"),
                     "output": meta.get("output", "ebook"), "book": meta.get("book"),
+                    "drafts": {k: v.get("status") for k, v in meta.get("drafts", {}).items()},
                     "warnings": pkg.get("warnings", [])})
     return out
 
@@ -186,7 +188,7 @@ def read(name: str, sections=None, max_chars: int = 18_000) -> str:
     head = [f"IMPORT: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})",
             f"{pkg['stats']['words']} words, {pkg['stats']['sections']} sections, "
             f"{pkg['stats']['images']} images; status: {STATUS_TEXT.get(meta.get('status'), meta.get('status'))}; "
-            f"wanted output: {OUTPUTS.get(meta.get('output'), {}).get('label', meta.get('output'))}"]
+            f"wanted output: {ALL_OUTPUTS.get(meta.get('output'), meta.get('output'))}"]
     md = {k: v for k, v in pkg["metadata"].items() if k not in ("sha256", "description")}
     if md:
         head.append("metadata: " + ", ".join(f"{k}={v}" for k, v in md.items()))
@@ -224,7 +226,9 @@ def propose(name: str, title: str, outline, audience: str = "", promise: str = "
     if meta.get("status") == "approved":
         raise PermissionError(f"This import already became the book '{meta.get('book')}'. "
                               "Change that book with book_plan instead.")
-    output = _output(output or meta.get("output"))
+    if not output and meta.get("output") in DOCS:
+        output = "ebook"
+    output = _output(output or meta.get("output"), book_only=True)
     if isinstance(outline, str):
         try:
             outline = json.loads(outline)
@@ -415,4 +419,6 @@ def _job(args: dict, progress) -> str:
     progress("reading the source (recordings take a while to transcribe)", 0.1)
     d = run_import(args["source"], args.get("output"), args.get("title"), args.get("language"),
                    args.get("via", "jarvis"))
-    return ingest.summary(d) + (f"\nNext: import_read('{d.name}'), then import_propose.")
+    out = args.get("output") or "ebook"
+    nxt = "import_propose" if out in OUTPUTS else f"import_brief(name, output='{out}') and import_draft"
+    return ingest.summary(d) + f"\nNext: import_read('{d.name}'), then {nxt}."

@@ -147,3 +147,10 @@ Tools: `import_source` (background job) → `import_read` → `import_propose` (
 calls `import_approve`) → an approved ebook / lead-magnet book project with the package copied to
 `<book>/sources/`. `book_context` adds each chapter's linked passages; `book_write` lists quoted
 passages that aren't word for word in the source. Show notes and marketing packs: not built yet.
+
+### Show notes and marketing packs (`studio/repurpose.py`)
+`import_brief(name, output)` gives Jarvis the JSON shape; `import_draft` checks it (quotes word for
+word in the source, times inside the recording, platform length limits) and renders to
+`<import>/outputs/show-notes/` (Markdown, HTML, YouTube description with chapters) or
+`outputs/marketing-pack/` (hooks, posts per platform, email, blog post, clips.csv, 1080×1080 quote
+cards drawn by headless Chrome, SEO, zip). The operator approves on the Import tab.
