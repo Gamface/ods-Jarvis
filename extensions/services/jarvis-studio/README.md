@@ -154,3 +154,10 @@ word in the source, times inside the recording, platform length limits) and rend
 `<import>/outputs/show-notes/` (Markdown, HTML, YouTube description with chapters) or
 `outputs/marketing-pack/` (hooks, posts per platform, email, blog post, clips.csv, 1080×1080 quote
 cards drawn by headless Chrome, SEO, zip). The operator approves on the Import tab.
+
+### Clip videos (`studio/clipcut.py`)
+`import_cut_clips(name, clips, aspects, captions, hook)` (or the Import tab's "Cut clips" button)
+turns the marketing pack's clips into videos in `outputs/marketing-pack/clips/`: only that stretch
+of a YouTube video is downloaded (retries, then one cached full download in `<import>/media/`),
+Whisper snaps start/end to sentence edges, captions use the explainer caption styles, the hook is
+a headline at the top, audio is -14 LUFS. Audio-only sources get a waveform.

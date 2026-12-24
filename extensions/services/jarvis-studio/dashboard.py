@@ -666,7 +666,7 @@ MAX_IMPORT_UPLOAD = 500 * 1024 * 1024
 
 
 async def api_imports(request):
-    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] == "import"]
+    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] in ("import", "clips")]
     return ok(imports=importer.list_imports(), jobs=jobs[:10], folder=str(importer.ingest.IMPORTS_OUT),
               outputs=importer.ALL_OUTPUTS, later={})
 
@@ -688,6 +688,13 @@ async def api_import(request):
             dr["files"] = ["imports/" + str((d / f).resolve().relative_to(root)) for f in dr.get("files", [])
                            if (d / f).exists()]
             dr["preview"] = next((f for f in dr["files"] if f.endswith(".html")), None)
+            dr["clips_cut"] = [{**c, "file": "imports/" + str((d / c["file"]).resolve().relative_to(root))}
+                               for c in dr.get("clips_cut", []) if (d / c["file"]).exists()]
+            if k == "marketing_pack":
+                try:
+                    dr["clip_count"] = len(json.loads((d / "outputs/marketing-pack/draft.json").read_text()).get("clips") or [])
+                except (OSError, ValueError):
+                    dr["clip_count"] = 0
         drafts[k] = {"label": label, **dr}
     return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"], drafts=drafts,
               stats=pkg["stats"], warnings=pkg.get("warnings", []), sections=secs, images=imgs,
@@ -740,6 +747,17 @@ async def api_import_action(request):
         b = importer.approve(name, (data.get("title") or "").strip() or None)
         audit("import_approve", name=name, book=b["title"])
         return ok(message=f"Approved: the book '{b['title']}' is ready for Jarvis to write.", book=b["title"])
+    if action == "cut_clips":
+        from studio import clipcut  # noqa: F401  (registers the job kind)
+        d, pkg, meta = importer.load(name)
+        if "marketing_pack" not in meta.get("drafts", {}):
+            raise ValueError("No marketing pack yet.")
+        aspects = data.get("aspects") or "9:16"
+        job = jobqueue.add("clips", f"{pkg['title'][:60]} clips",
+                           {"name": d.name, "clips": data.get("clips") or None, "aspects": aspects,
+                            "captions": data.get("captions") or "highlight", "hook": True}, via="dashboard")
+        audit("import_cut_clips", name=name, aspects=aspects)
+        return ok(message="Cutting clips… " + jobqueue.summary(job).split("\n")[0])
     if action == "approve_draft":
         from studio import repurpose
         out = importer._output(data.get("output"))

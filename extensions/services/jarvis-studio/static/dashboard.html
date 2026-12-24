@@ -117,6 +117,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .im-sec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .im-sec p { margin: 4px 0 0; color: var(--ink-2); white-space: pre-wrap; }
 .im-prev { width: 100%; height: 460px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin: 8px 0; }
+.im-clips { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.bk-card .actions select { width: auto; flex: 0 0 auto; }
+.im-clips figure { margin: 0; } .im-clips video { width: 200px; border-radius: 8px; background: #000; display: block; }
+.im-clips video.tall { width: 150px; } .im-clips figcaption { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
 .im-files { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
 .im-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
 .im-imgs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
@@ -1419,6 +1423,19 @@ async function loadImport() {
     const box = el("div", { class: "bk-card" }, head,
       ...(dr.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })));
     if (dr.preview) box.append(el("iframe", { class: "im-prev", src: "/files/" + encodeURI(dr.preview), sandbox: "", title: dr.label + " preview" }));
+    if (key === "marketing_pack" && dr.clip_count && r.source.kind in { youtube: 1, media: 1 }) {
+      const asp = el("select", {}, el("option", { value: "9:16", text: "9:16 (Shorts, Reels, TikTok)" }),
+        el("option", { value: "1:1", text: "1:1 (feed)" }), el("option", { value: "16:9", text: "16:9" }),
+        el("option", { value: "9:16,1:1", text: "9:16 and 1:1" }));
+      const capSel = el("select", {}, ...["highlight", "pop", "box", "subtle", "none"].map(c => el("option", { value: c, text: "captions: " + c })));
+      box.append(el("div", { class: "actions" },
+        el("button", { class: "btn sm", type: "button", text: `Cut ${dr.clip_count} clip video${dr.clip_count > 1 ? "s" : ""}`,
+          onclick: () => importAction({ action: "cut_clips", aspects: asp.value, captions: capSel.value }) }), asp, capSel,
+        el("span", { class: "hint", text: "Snaps to full sentences; about a minute per clip." })));
+    }
+    if (dr.clips_cut?.length) box.append(el("div", { class: "im-clips" }, ...dr.clips_cut.map(c =>
+      el("figure", {}, el("video", { src: "/files/" + encodeURI(c.file), controls: true, preload: "metadata", class: c.aspect === "9:16" ? "tall" : "" }),
+        el("figcaption", { text: `#${c.clip} · ${c.aspect} · ${c.seconds} s` })))));
     box.append(el("div", { class: "im-files" }, ...dr.files.map(f => el("a", { href: "/files/" + encodeURI(f), target: "_blank", rel: "noopener", text: f.split("/outputs/")[1] || f }))));
     kids.push(box);
   }

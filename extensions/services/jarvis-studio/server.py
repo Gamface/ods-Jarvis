@@ -928,6 +928,7 @@ def book_series_next() -> str:
 
 # --- content to book: import a source, propose an outline, user approves ------
 from studio import importer  # noqa: E402  (registers the "import" job)
+from studio import clipcut  # noqa: E402,F401  (registers the "clips" job)
 
 
 @mcp.tool()
@@ -1017,6 +1018,27 @@ def import_draft(name: str, output: str, content: dict | str | None = None,
         raise ValueError("Pass content (JSON) or content_file.")
     res = repurpose.draft(name, out, content, content_file, BOOK_INBOX)
     return repurpose.summary(res, out)
+
+
+@mcp.tool()
+@guarded("import_cut_clips")
+def import_cut_clips(name: str, clips: str | None = None, aspects: str = "9:16",
+                     captions: str = "highlight", hook: bool = True) -> str:
+    """MARKETING PACK: cut the pack's clips into ready-to-post videos (background job; check it with
+    studio_jobs). clips: "1,3" or leave out for all. aspects: "9:16" (Shorts/Reels/TikTok), "1:1",
+    "16:9", or several, e.g. "9:16,1:1". captions: highlight (word by word), pop, box, subtle, none.
+    hook=True puts the clip's hook as a headline at the top. Starts/ends snap to sentence edges.
+    YouTube sources: only that stretch is downloaded. Audio-only sources get a waveform video.
+    Saves into the import's outputs/marketing-pack/clips/. Never post them yourself."""
+    from studio import clipcut
+    d, pkg, meta = importer.load(name)
+    if "marketing_pack" not in meta.get("drafts", {}):
+        raise ValueError("No marketing pack yet: make one with import_brief + import_draft first.")
+    if captions not in clipcut.CAPTION_STYLES:
+        raise ValueError(f"captions must be one of {', '.join(clipcut.CAPTION_STYLES)}")
+    job = jobqueue.add("clips", f"{pkg['title'][:60]} clips",
+                       {"name": d.name, "clips": clips, "aspects": aspects, "captions": captions, "hook": hook})
+    return f"Queued clip cutting.\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
 
 
 @mcp.tool()
