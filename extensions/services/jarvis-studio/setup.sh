@@ -16,6 +16,7 @@ mkdir -p "$DATA"
 echo "==> venv"
 [ -x "$DATA/venv/bin/python" ] || "$UV" venv -q -p 3.12 "$DATA/venv"
 "$UV" pip install -q -p "$DATA/venv/bin/python" "mcp>=1.9,<2" httpx websockets uvicorn numpy pymupdf python-docx trafilatura yt-dlp
+command -v tesseract >/dev/null || echo "   note: scanned PDFs need OCR: sudo apt install tesseract-ocr"
 
 echo "==> settings"
 if [ ! -f "$ENV" ]; then

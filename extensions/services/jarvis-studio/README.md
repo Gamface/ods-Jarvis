@@ -139,14 +139,25 @@ link, PDF, DOCX or audio/video file into one package in `~/Documents/Jarvis/impo
 `package.json` (title, source, metadata, sections with a `ref` back into the source: page,
 paragraph, table, URL block or timestamp), `text.md` (each passage tagged `[src:sN]`) and
 `images/`. YouTube uses the uploader's captions, then the original auto track, then Whisper.
-Not yet: OCR for scanned PDFs, Google Docs links, pages that need JavaScript, Word tables in place.
+Not yet: Google Docs links, pages that need JavaScript, Word tables in place.
+
+**Scanned PDFs (OCR).** A page with almost no text layer that is mostly an image is read with
+Tesseract (`apt install tesseract-ocr`, plus `tesseract-ocr-<lang>` for other languages; `--language
+fr` picks French). Pages are rendered at the scan's own resolution (150–400 dpi; resampling costs
+accuracy) and read 8 at a time, about half a second a page. Headings come from Tesseract's font
+size or a lone Title Case line; "CHAPTER 1" joins the title after it; contents pages and lists
+aren't split into headings; bullets keep their lines. Sections from OCR carry `"ocr": true` in their
+`ref` (shown as `p.12 (scan)`); `metadata.ocr` has the page count, language, dpi and mean confidence,
+and pages under 65% get a warning. A page where OCR finds fewer than 12 words is treated as a
+picture and its image is kept. Mixed PDFs only OCR the scanned pages. Quote checks allow small OCR
+misreadings (90% similar) in scanned passages only.
 
 ### Content to book (`studio/importer.py`)
 Tools: `import_source` (background job) → `import_read` → `import_propose` (outline chapters carry
 `sources: "s3-s9"`) → operator approves on the dashboard's **⇪ Import** tab (or says yes and Jarvis
 calls `import_approve`) → an approved ebook / lead-magnet book project with the package copied to
 `<book>/sources/`. `book_context` adds each chapter's linked passages; `book_write` lists quoted
-passages that aren't word for word in the source. Show notes and marketing packs: not built yet.
+passages that aren't word for word in the source. Show notes and marketing packs: below.
 
 ### Show notes and marketing packs (`studio/repurpose.py`)
 `import_brief(name, output)` gives Jarvis the JSON shape; `import_draft` checks it (quotes word for

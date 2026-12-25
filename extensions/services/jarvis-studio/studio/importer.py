@@ -113,10 +113,10 @@ def check_source(source: str) -> str:
 
 
 def run_import(source: str, output: str | None = None, title: str | None = None,
-               language: str | None = None, via: str = "jarvis") -> Path:
+               language: str | None = None, via: str = "jarvis", progress=None) -> Path:
     output = _output(output)
     source = check_source(source)
-    d = ingest.ingest(source, title, language)
+    d = ingest.ingest(source, title, language, progress)
     _save_meta(d, {"status": "imported", "output": output, "via": via, "created": _now()})
     return d
 
@@ -139,9 +139,9 @@ def list_imports() -> list[dict]:
     return out
 
 
-def _ref_text(ref: dict) -> str:
+def _ref_text(ref: dict, mark_ocr: bool = False) -> str:
     if "page" in ref:
-        return f"p.{ref['page']}"
+        return f"p.{ref['page']}" + (" (scan)" if mark_ocr and ref.get("ocr") else "")
     if "time" in ref:
         return ref["time"]
     if "paragraphs" in ref:
@@ -204,7 +204,7 @@ def read(name: str, sections=None, max_chars: int = 18_000) -> str:
     for s in pkg["sections"]:
         if want is not None and s["id"] not in want:
             continue
-        chunk = (f"[{s['id']} {_ref_text(s['ref'])}]" + (f" ## {s['heading']}" if s["heading"] else "")
+        chunk = (f"[{s['id']} {_ref_text(s['ref'], True)}]" + (f" ## {s['heading']}" if s["heading"] else "")
                  + (f"\n{s['text']}" if s["text"] else ""))
         if used + len(chunk) > max_chars and last is not None:
             n = int(s["id"][1:])
@@ -378,7 +378,7 @@ def chapter_sources(b: dict, chapter: int, budget: int = 9000) -> str:
         s = by_id.get(sid)
         if not s:
             continue
-        chunk = f"[{sid} {_ref_text(s['ref'])}]" + (f" {s['heading']}" if s["heading"] else "") \
+        chunk = f"[{sid} {_ref_text(s['ref'], True)}]" + (f" {s['heading']}" if s["heading"] else "") \
             + (f"\n{s['text']}" if s["text"] else "")
         if used + len(chunk) > budget:
             chunk = chunk[:max(0, budget - used)] + " …"
@@ -405,20 +405,22 @@ def check_quotes(b: dict, text: str) -> list[str]:
     if not pkg:
         return []
     corpus = _norm(" ".join(s["text"] for s in pkg["sections"]))
+    scanned = [_norm(s["text"]) for s in pkg["sections"] if s["ref"].get("ocr")]
     quotes = re.findall(r"[\"“]([^\"”]{25,600})[\"”]", text)
     bad = []
     for q in quotes:
         nq = _norm(q)
-        if len(nq.split()) >= 6 and nq not in corpus:
+        if len(nq.split()) >= 6 and nq not in corpus \
+                and not any(ingest.ocr_match(nq, t) for t in scanned):
             bad.append(q.strip()[:120])
     return bad
 
 
 @jobqueue.handler("import", "Import")
 def _job(args: dict, progress) -> str:
-    progress("reading the source (recordings take a while to transcribe)", 0.1)
+    progress("reading the source (recordings and scanned PDFs take a while)", 0.1)
     d = run_import(args["source"], args.get("output"), args.get("title"), args.get("language"),
-                   args.get("via", "jarvis"))
+                   args.get("via", "jarvis"), progress)
     out = args.get("output") or "ebook"
     nxt = "import_propose" if out in OUTPUTS else f"import_brief(name, output='{out}') and import_draft"
     return ingest.summary(d) + f"\nNext: import_read('{d.name}'), then {nxt}."

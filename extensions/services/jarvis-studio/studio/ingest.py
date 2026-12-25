@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -36,6 +37,19 @@ MEDIA_EXT = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac",
              ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 MIN_IMAGE_PX = 120          # skip icons, bullets and spacer images
 MAX_IMAGES = 60
+OCR_DPI = 300               # for pages whose scan resolution can't be read
+OCR_DPI_RANGE = (150, 400)  # render at the scan's own resolution, kept inside this range:
+                            # resampling it (either way) costs Tesseract accuracy
+OCR_MAX_PAGES = 600
+OCR_MIN_TEXT = 25           # a page with less text-layer text than this gets OCR'd
+OCR_MIN_WORDS = 12          # fewer OCR words than this -> a picture page; keep the image
+OCR_LOW_CONF = 65           # mean word confidence below this -> warn
+TESSERACT = shutil.which("tesseract") or "tesseract"
+# ISO 639-1 -> Tesseract language packs (apt: tesseract-ocr-<code>)
+TESS_LANG = {"en": "eng", "fr": "fra", "de": "deu", "es": "spa", "it": "ita", "pt": "por",
+             "nl": "nld", "sv": "swe", "da": "dan", "no": "nor", "fi": "fin", "pl": "pol",
+             "ru": "rus", "uk": "ukr", "el": "ell", "tr": "tur", "ar": "ara", "he": "heb",
+             "hi": "hin", "ja": "jpn", "ko": "kor", "zh": "chi_sim", "vi": "vie", "id": "ind"}
 UA = "Mozilla/5.0 (X11; Linux x86_64) JarvisStudio/1.0"
 
 
@@ -49,7 +63,7 @@ def _clean(text: str) -> str:
     text = text.replace("\u00ad", "").replace("\r", "")
     text = re.sub(r"[ \t\u00a0]+", " ", text)
     text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)          # re-join hyphenated line breaks
-    text = re.sub(r"(?<![.!?:\"'”])\n(?!\n)", " ", text)  # unwrap hard-wrapped lines
+    text = re.sub(r"(?<![.!?:\"'”])\n(?![\n•])", " ", text)  # unwrap hard-wrapped lines
     text = re.sub(r"\n{3,}", "\n\n", text)
     # letter-spaced display type: "C H A P T E R 1" -> "CHAPTER 1"
     text = re.sub(r"\b(?:[A-Za-z] ){3,}[A-Za-z]\b", lambda m: m.group(0).replace(" ", ""), text)
@@ -138,7 +152,184 @@ class Package:
 
 # ---------------------------------------------------------------- PDF
 
-def _pdf(path: Path, pkg: Package) -> None:
+def _tess_langs() -> set[str]:
+    try:
+        out = subprocess.run([TESSERACT, "--list-langs"], capture_output=True, text=True,
+                             timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {l.strip() for l in out.splitlines()[1:] if l.strip()}
+
+
+def _ocr_lang(language: str | None, pkg: Package) -> str | None:
+    """Pick Tesseract packs for `language` ('en', 'fr', 'eng+fra'); None if OCR is missing."""
+    have = _tess_langs()
+    if not have:
+        return None
+    want = [TESS_LANG.get(c.strip().lower().split("-")[0], c.strip().lower())
+            for c in re.split(r"[+, ]+", language or "en") if c.strip()]
+    got = [w for w in want if w in have]
+    if missing := [w for w in want if w not in have]:
+        pkg.warnings.append(f"OCR language pack missing ({', '.join(missing)}); install "
+                            f"tesseract-ocr-{missing[0]}. Read it as English instead.")
+    if not got:
+        got = ["eng"] if "eng" in have else sorted(have - {"osd"})[:1]
+    return "+".join(got) or None
+
+
+def _scan_dpi(page) -> int:
+    """The embedded scan's own resolution, clamped to OCR_DPI_RANGE."""
+    best = 0.0
+    for img in page.get_images(full=True):
+        try:
+            rects = page.get_image_rects(img[0])
+        except Exception:
+            continue
+        for r in rects:
+            if r.width > 0 and r.height > 0 and abs(r & page.rect) > abs(page.rect) * 0.3:
+                # smaller axis, so a sideways scan doesn't read as twice the resolution
+                best = max(best, min(img[2], img[3]) / (min(r.width, r.height) / 72))
+    if not best:
+        return OCR_DPI
+    lo, hi = OCR_DPI_RANGE
+    return int(round(min(max(best, lo), hi)))
+
+
+_BULLET = re.compile(r"^(?:[•·●▪■◦¢«*+»>]|[-–—](?=\s))\s+")
+
+
+def _ocr_page(png: bytes, lang: str, dpi: int = OCR_DPI) -> tuple[list[dict], float]:
+    """OCR one rendered page with Tesseract's hOCR. Returns (paragraphs, mean confidence);
+    each paragraph is {text, lines, size}: size is the median font size in points, from
+    Tesseract's per-line x_size (unlike the line box, it doesn't shrink without descenders)."""
+    import xml.etree.ElementTree as ET
+    with tempfile.NamedTemporaryFile(suffix=".png") as f:
+        f.write(png)
+        f.flush()
+        r = subprocess.run([TESSERACT, f.name, "stdout", "-l", lang, "--psm", "1",
+                            "--dpi", str(dpi), "hocr"],
+                           capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip()[-300:] or "tesseract failed")
+    ns = "{http://www.w3.org/1999/xhtml}"
+    root = ET.fromstring(re.sub(r"<!DOCTYPE[^>]*>", "", r.stdout, flags=re.S).encode())
+
+    def title(el, key):
+        m = re.search(rf"{key} ([-\d.]+)", el.get("title", ""))
+        return float(m.group(1)) if m else None
+
+    out, confs = [], []
+    for par in root.iter(f"{ns}p"):
+        lines, sizes = [], []
+        for line in par.iter(f"{ns}span"):
+            if not (line.get("class") or "").startswith(("ocr_line", "ocr_header",
+                                                         "ocr_caption", "ocr_textfloat")):
+                continue
+            words = []
+            for w in line.iter(f"{ns}span"):
+                if w.get("class") != "ocrx_word":
+                    continue
+                t = "".join(w.itertext()).strip()
+                c = title(w, "x_wconf")
+                if t and c is not None:
+                    words.append(t)
+                    confs.append(c)
+            if words:
+                lines.append(_BULLET.sub("• ", " ".join(words)))
+                sizes.append((title(line, "x_size") or 0) * 72 / dpi)
+        if lines:
+            sizes.sort()
+            out.append({"text": "\n".join(lines), "lines": len(lines),
+                        "size": round(sizes[len(sizes) // 2], 2)})
+    return out, (sum(confs) / len(confs) if confs else 0.0)
+
+
+def _looks_like_heading(text: str) -> bool:
+    """A lone short line in Title Case with no closing punctuation ('Four Baseline Measures')."""
+    if "\n" in text or len(text) > 90 or text.endswith((".", ",", ";", ":", "?", "!", "\"", "”")) \
+            or text.startswith("•"):
+        return False
+    words = re.findall(r"[A-Za-z][\w'’-]*", text)
+    if not 1 <= len(words) <= 10:
+        return False
+    major = [w for w in words if len(w) > 3]
+    return bool(major) and sum(w[0].isupper() for w in major) / len(major) >= 0.75
+
+
+def ocr_match(quote: str, text: str, min_ratio: float = 0.9) -> bool:
+    """Does normalised `quote` appear in OCR'd `text`, allowing for misread letters
+    ('hawe' for 'have')? Both arguments are already lower-cased and space-normalised."""
+    import difflib
+    q, words = quote.split(), text.split()
+    n = len(q)
+    if n < 4 or len(words) < n:
+        return False
+    for i in range(len(words) - n + 1):
+        win = " ".join(words[i:i + n])
+        m = difflib.SequenceMatcher(None, quote, win, autojunk=False)
+        if m.real_quick_ratio() >= min_ratio and m.quick_ratio() >= min_ratio \
+                and m.ratio() >= min_ratio:
+            return True
+    return False
+
+
+def _needs_ocr(page) -> bool:
+    if len(page.get_text().strip()) >= OCR_MIN_TEXT:
+        return False
+    area = abs(page.rect)
+    cover = 0.0
+    for img in page.get_images(full=True):
+        try:
+            for r in page.get_image_rects(img[0]):
+                cover += abs(r & page.rect)
+        except Exception:
+            continue
+    return area > 0 and cover / area > 0.3
+
+
+def _ocr_pages(doc, pages: list[int], lang: str, progress=None) -> dict[int, tuple]:
+    """OCR the given 0-based pages in parallel; {pno: (paragraphs, confidence)}."""
+    import pymupdf
+    done: dict[int, tuple] = {}
+    workers = max(1, min(8, (os.cpu_count() or 2) // 2))
+
+    dpis: dict[int, int] = {}
+
+    def render(i: int) -> bytes:
+        dpis[i] = _scan_dpi(doc[i])
+        pix = doc[i].get_pixmap(dpi=dpis[i], colorspace=pymupdf.csGRAY)
+        return pix.tobytes("png")
+
+    errors: list[str] = []
+    with ThreadPoolExecutor(workers) as ex:
+        # render here (MuPDF isn't thread-safe), OCR in the pool; keep a small window of
+        # rendered pages in flight so a 500-page scan doesn't sit in memory at once
+        futs: dict = {}
+        queue = list(pages)
+        n = 0
+        while queue or futs:
+            while queue and len(futs) < workers * 2:
+                i = queue.pop(0)
+                png = render(i)
+                futs[i] = ex.submit(_ocr_page, png, lang, dpis[i])
+            i = min(futs)
+            try:
+                done[i] = futs.pop(i).result()
+            except Exception as e:                      # one bad page shouldn't sink the book
+                done[i] = ([], 0.0)
+                errors.append(f"page {i + 1}: {e}")
+            n += 1
+            if progress:
+                progress(f"reading scanned pages (OCR {n}/{len(pages)})",
+                         0.1 + 0.8 * n / len(pages))
+    if errors:
+        done["errors"] = errors
+    if dpis:
+        done["dpi"] = max(set(dpis.values()), key=list(dpis.values()).count)
+    return done
+
+
+def _pdf(path: Path, pkg: Package, language: str | None = None, progress=None) -> None:
     import pymupdf
     doc = pymupdf.open(path)
     info = doc.metadata or {}
@@ -146,8 +337,45 @@ def _pdf(path: Path, pkg: Package) -> None:
     pkg.meta.update({k: v for k, v in {"author": info.get("author"), "pages": doc.page_count,
                                        "created": info.get("creationDate")}.items() if v})
     toc = {p: (t, lvl) for lvl, t, p in doc.get_toc(simple=True)}  # page -> heading
+    scanned = [p.number for p in doc if _needs_ocr(p)]
+    ocr: dict = {}
+    if scanned:
+        lang = _ocr_lang(language, pkg)
+        if not lang:
+            pkg.warnings.append(f"{len(scanned)} of {doc.page_count} pages are scans and OCR "
+                                "isn't installed (apt install tesseract-ocr)")
+        else:
+            if len(scanned) > OCR_MAX_PAGES:
+                pkg.warnings.append(f"Only the first {OCR_MAX_PAGES} of {len(scanned)} scanned "
+                                    "pages were read")
+                scanned = scanned[:OCR_MAX_PAGES]
+            ocr = _ocr_pages(doc, scanned, lang, progress)
+            pkg.warnings += [f"OCR failed on {e}" for e in ocr.pop("errors", [])]
+            dpi = ocr.pop("dpi", OCR_DPI)
+            # almost no words: a full-page picture, not a page of text; keep the picture
+            for i in [i for i, (ps, _) in ocr.items()
+                      if sum(len(p["text"].split()) for p in ps) < OCR_MIN_WORDS]:
+                del ocr[i]
+        if ocr:
+            confs = [c for _, c in ocr.values() if c]
+            low = [i + 1 for i, (_, c) in sorted(ocr.items()) if c and c < OCR_LOW_CONF]
+            pkg.meta["ocr"] = {"pages": len(ocr), "language": lang, "dpi": dpi,
+                               "confidence": round(sum(confs) / len(confs), 1) if confs else 0}
+            if low:
+                pkg.warnings.append(f"OCR is shaky on {len(low)} page(s) ({_pages(low)}); "
+                                    "check quotes from those pages against the scan")
+            if len(ocr) == doc.page_count:
+                pkg.warnings.append(f"Scanned PDF: all {len(ocr)} pages read with OCR "
+                                    f"(mean confidence {pkg.meta['ocr']['confidence']}%)")
+            else:
+                pkg.warnings.append(f"{len(ocr)} of {doc.page_count} pages were scans, read "
+                                    "with OCR")
+    ocr_sz = sorted(p["size"] for ps, _ in ocr.values() for p in ps for _ in range(p["lines"]))
+    ocr_body = ocr_sz[len(ocr_sz) // 2] if ocr_sz else 0
     sizes: list[float] = []
     for page in doc:
+        if page.number in ocr:
+            continue
         for b in page.get_text("dict")["blocks"]:
             for l in b.get("lines", []):
                 sizes += [s["size"] for s in l["spans"] if s["text"].strip()]
@@ -158,29 +386,59 @@ def _pdf(path: Path, pkg: Package) -> None:
         if pno in toc:
             pkg.add("", {"page": pno}, heading=toc[pno][0], level=toc[pno][1])
         paras: list[str] = []
-        for b in page.get_text("dict")["blocks"]:
-            if b.get("type") != 0:
+        if page.number in ocr:
+            blocks = [{"text": _clean(p["text"]),
+                       "big": p["lines"] <= 2 and (bool(ocr_body) and p["size"] >= ocr_body * 1.25
+                                                   or _looks_like_heading(p["text"]))}
+                      for p in ocr[page.number][0]]
+            words = [b for b in blocks if not re.fullmatch(r"[\d\s.·…]*", b["text"])]
+            if any(re.fullmatch(r"(table of )?contents", b["text"], flags=re.I) for b in words) \
+                    or sum(b["big"] for b in words) > max(3, len(words) / 2):
+                for b in blocks:                       # contents page or list, not headings
+                    b["big"] = False
+            ref = {"page": pno, "ocr": True}
+        else:
+            blocks = []
+            for b in page.get_text("dict")["blocks"]:
+                if b.get("type") != 0:
+                    continue
+                spans = [s for l in b["lines"] for s in l["spans"] if s["text"].strip()]
+                blocks.append({"text": _clean("\n".join("".join(s["text"] for s in l["spans"])
+                                                        for l in b["lines"])),
+                               "big": bool(spans) and max(s["size"] for s in spans) >= body * 1.25})
+            ref = {"page": pno}
+        for b in blocks:
+            text = b["text"]
+            if not text or re.fullmatch(r"\d{1,4}|[-–—]?\s*\d{1,4}\s*[-–—]?|page \d+", text,
+                                        flags=re.I):  # page numbers
                 continue
-            spans = [s for l in b["lines"] for s in l["spans"] if s["text"].strip()]
-            text = _clean("\n".join("".join(s["text"] for s in l["spans"]) for l in b["lines"]))
-            if not text or re.fullmatch(r"\d{1,4}", text):   # page numbers
-                continue
-            big = spans and max(s["size"] for s in spans) >= body * 1.25 and len(text) < 120
+            label = re.fullmatch(r"(chapter|part|section|book)[.:]?\s+([\w.]+?)[.:]?", text,
+                                 flags=re.I)
+            big = (b["big"] or bool(label)) and len(text) < 120 \
+                and not text.endswith((".", ",", ";"))
+            if label:
+                text = f"{label.group(1).title()} {label.group(2)}"
             last = pkg.sections[-1] if pkg.sections else None
             if big and not toc and not paras and last and last["heading"] and not last["text"] \
                     and last["ref"].get("page") == pno:
-                last["heading"] += " " + text          # heading wrapped onto a second line
+                # "Chapter 1" + "Speed Is a System" -> one heading; or a heading wrapped
+                # onto a second line
+                sep = ": " if re.fullmatch(r"(Chapter|Part|Section|Book) [\w.]+",
+                                           last["heading"]) else " "
+                last["heading"] += sep + text
             elif big and not toc:
                 if paras:
-                    pkg.add("\n\n".join(paras), {"page": pno})
+                    pkg.add("\n\n".join(paras), dict(ref))
                     paras = []
-                pkg.add("", {"page": pno}, heading=text, level=1)
+                pkg.add("", dict(ref), heading=text, level=1)
             else:
                 paras.append(text)
         if paras:
-            pkg.add("\n\n".join(paras), {"page": pno})
+            pkg.add("\n\n".join(paras), dict(ref))
         elif not page.get_images():
             empty_pages += 1
+        if page.number in ocr:
+            continue                                   # the only picture is the scan itself
         for img in page.get_images(full=True):
             try:
                 x = doc.extract_image(img[0])
@@ -191,8 +449,19 @@ def _pdf(path: Path, pkg: Package) -> None:
         if not page.get_text().strip() and page.get_images():
             empty_pages += 1
     if empty_pages > doc.page_count / 2:
-        pkg.warnings.append(f"{empty_pages} of {doc.page_count} pages have no text layer "
-                            "(scanned?); OCR is not in this spike")
+        pkg.warnings.append(f"{empty_pages} of {doc.page_count} pages have no readable text")
+
+
+def _pages(nums: list[int]) -> str:
+    """[1,2,3,7] -> '1-3, 7'"""
+    out, i = [], 0
+    while i < len(nums):
+        j = i
+        while j + 1 < len(nums) and nums[j + 1] == nums[j] + 1:
+            j += 1
+        out.append(str(nums[i]) if i == j else f"{nums[i]}-{nums[j]}")
+        i = j + 1
+    return ", ".join(out[:8]) + (" …" if len(out) > 8 else "")
 
 
 # ---------------------------------------------------------------- DOCX
@@ -455,7 +724,8 @@ def _web(url: str, pkg: Package) -> None:
 
 # ---------------------------------------------------------------- entry point
 
-def ingest(source: str, title: str | None = None, language: str | None = None) -> Path:
+def ingest(source: str, title: str | None = None, language: str | None = None,
+           progress=None) -> Path:
     """Import one source; returns the package folder."""
     source = source.strip()
     if re.match(r"https?://", source):
@@ -472,7 +742,7 @@ def ingest(source: str, title: str | None = None, language: str | None = None) -
         ext = path.suffix.lower()
         if ext == ".pdf":
             pkg = Package("pdf", str(path))
-            _pdf(path, pkg)
+            _pdf(path, pkg, language, progress)
         elif ext == ".docx":
             pkg = Package("docx", str(path))
             _docx(path, pkg)

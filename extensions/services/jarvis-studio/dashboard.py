@@ -673,7 +673,7 @@ async def api_imports(request):
 
 async def api_import(request):
     d, pkg, meta = importer.load(request.query_params.get("name", ""))
-    secs = [{"id": s["id"], "heading": s["heading"], "ref": importer._ref_text(s["ref"]),
+    secs = [{"id": s["id"], "heading": s["heading"], "ref": importer._ref_text(s["ref"], True),
              "words": len(s["text"].split()), "text": s["text"]} for s in pkg["sections"]]
     root = importer.ingest.IMPORTS_OUT.resolve()
     imgs = ["imports/" + str((d / i["file"]).resolve().relative_to(root)) for i in pkg.get("images", [])[:24]]
@@ -708,8 +708,12 @@ async def api_import_add(request):
     src = importer.check_source(str(data.get("source", "")))
     output = importer._output(data.get("output"))
     title = (data.get("title") or "").strip() or None
+    language = (data.get("language") or "").strip()[:20] or None
+    if language and not re.fullmatch(r"[A-Za-z_+, -]+", language):
+        raise ValueError("Language: a code like en, fr or eng+fra")
     job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
-                       {"source": src, "output": output, "title": title, "via": "dashboard"}, via="dashboard")
+                       {"source": src, "output": output, "title": title, "language": language,
+                        "via": "dashboard"}, via="dashboard")
     audit("import_add", source=src, output=output)
     return ok(message="Importing… " + jobqueue.summary(job).split("\n")[0], job=job["id"])
 

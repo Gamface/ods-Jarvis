@@ -761,13 +761,14 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
     </section>
     <section class="panel" id="importPanel" hidden>
       <div class="panel-b">
-        <p class="pane-intro">Turn a webpage, YouTube video, PDF, Word file or recording into a book. Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
+        <p class="pane-intro">Turn a webpage, YouTube video, PDF (scanned ones too), Word file or recording into a book. Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
         <div class="row">
           <div class="field" style="flex:3 1 300px"><label class="f" for="imSource">Web or YouTube link, or a file path</label><input type="text" id="imSource" placeholder="https://… or ~/Downloads/talk.pdf"></div>
           <div class="field"><label class="f" for="imOutput">Make</label><select id="imOutput"></select></div>
         </div>
         <div class="row">
           <div class="field" style="flex:2 1 240px"><label class="f" for="imTitle">Title (optional)</label><input type="text" id="imTitle" placeholder="from the source"></div>
+          <div class="field" style="flex:0 1 150px"><label class="f" for="imLang">Language</label><input type="text" id="imLang" placeholder="en" title="For scanned PDFs (OCR) and recordings: en, fr, de, es…"></div>
           <div class="field"><label class="f" for="imFile">…or upload a file</label><input type="file" id="imFile" accept=".pdf,.docx,audio/*,video/*"></div>
         </div>
         <div class="actions"><button class="btn primary" id="imGo" type="button">Import</button><span class="hint" id="imHint">Only import material you own or have the right to reuse.</span></div>
@@ -1353,7 +1354,7 @@ $("#imGo").onclick = async () => {
       const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText);
       source = j.path;
     }
-    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value });
+    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value, language: $("#imLang").value });
     toast(r.message); $("#imSource").value = ""; $("#imFile").value = ""; $("#imTitle").value = "";
     loadImports();
   } catch (e) { toast(e.message, true); }

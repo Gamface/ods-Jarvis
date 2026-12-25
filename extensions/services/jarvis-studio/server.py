@@ -937,7 +937,8 @@ def import_source(source: str, output: str = "ebook", title: str | None = None,
                   language: str | None = None) -> str:
     """CONTENT TO BOOK, step 1: import a webpage or YouTube link, a PDF, a Word file (.docx) or an
     audio/video recording so it can become a book. Runs in the background (recordings are
-    transcribed locally with Whisper); returns a job id: check it with studio_jobs. output:
+    transcribed locally with Whisper; scanned PDF pages are read with OCR, language picks the
+    OCR language, e.g. 'en' or 'fr'); returns a job id: check it with studio_jobs. output:
     ebook, lead_magnet, show_notes or marketing_pack (any import can make the others later too). Files: host paths
     from studio_find_files, or /opt/data/uploads/... for dashboard uploads. Only import material
     the operator owns or has the right to reuse. Then: import_read, and import_propose (books) or

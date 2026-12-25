@@ -24,6 +24,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from . import ingest
 from .books.layout import CHROME
 
 FOLDERS = {"show_notes": "show-notes", "marketing_pack": "marketing-pack"}
@@ -100,6 +101,10 @@ def _find_quote(q: str, pkg: dict, hint: str | None) -> dict | None:
     for a, b in zip(pkg["sections"], pkg["sections"][1:]):
         if nq in _norm(a["text"] + " " + b["text"]):
             return a
+    # scanned pages: OCR may have misread a letter the quote gets right
+    for s in secs:
+        if s["ref"].get("ocr") and ingest.ocr_match(nq, _norm(s["text"])):
+            return s
     return None
 
 
