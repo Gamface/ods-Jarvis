@@ -126,6 +126,11 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .im-imgs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
 .bk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
 .bk-bar select { flex: 1 1 220px; max-width: 420px; }
+.br-prev { display: block; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; background: #fff; min-height: 120px; }
+.br-colors { display: flex; gap: 12px; flex-wrap: wrap; }
+.br-colors label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted, #888); }
+.br-colors input[type=color] { width: 64px; height: 34px; padding: 2px; border-radius: 6px; }
+.br-logo { max-height: 40px; max-width: 180px; background: #fff; border-radius: 6px; padding: 4px 8px; vertical-align: middle; }
 .bk-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; background: var(--panel-2); }
 .bk-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .bk-head h2 { margin: 0; font-size: 1.15rem; }
@@ -736,6 +741,7 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
           <select id="bkSelect" aria-label="Book"><option value="">— pick a book —</option></select>
           <button class="btn sm" id="bkNewBtn" type="button">+ New book</button>
           <button class="btn sm ghost" id="bkFolderBtn" type="button">Open folder</button>
+          <button class="btn sm ghost" id="bkBrandBtn" type="button">Brand kit</button>
           <span class="hint" id="bkCount"></span>
         </div>
         <div id="bkNew" class="bk-card" hidden>
@@ -754,6 +760,7 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
           <div class="field"><label class="f" for="bkBrief">What it's about</label><textarea id="bkBrief" style="min-height:80px" placeholder="A girl finds her mother's letters hidden in a lighthouse during a storm…"></textarea></div>
           <div class="actions"><button class="btn primary" id="bkCreate" type="button">Start the book</button><span class="hint">Then ask Jarvis to plan and outline it. Puzzle books you can make right here.</span></div>
         </div>
+        <div id="bkBrand" class="bk-card" hidden></div>
         <div id="bkDetail"><div class="empty">Pick a book, or start a new one.</div></div>
         <h3 class="sub-h">Book builds</h3>
         <div id="bkJobs" class="jobs"></div>
@@ -1289,6 +1296,7 @@ async function loadBook() {
         el("b", { text: `${p.n}. ${p.title}` }), el("span", { class: "hint", text: `${p.type} · ${p.difficulty}${p.story ? " · story" : ""}` }),
         el("button", { class: "btn sm ghost", type: "button", text: "Remove", onclick: () => { if (confirm(`Remove puzzle ${p.n}?`)) bookAction({ action: "remove_puzzle", n: p.n }); } }))))));
   }
+  if (b.kind === "novel" || b.kind === "ebook") kids.push(await lookCard(b));
   const fmts = isPz ? ["pdf", "kdp"] : ["epub", "pdf", "kdp"];
   const boxes = fmts.map(f => el("label", { class: "check" }, el("input", { type: "checkbox", value: f, checked: true }),
     { epub: " EPUB (Kindle, Apple Books)", pdf: " Print PDF", kdp: " KDP cover + listing kit" }[f]));
@@ -1305,6 +1313,109 @@ async function loadBook() {
 }
 $("#bkSelect").onchange = () => { bk.title = $("#bkSelect").value || null; bk.open.clear(); try { localStorage.setItem("jarvis-book", bk.title || ""); } catch {} loadBook(); };
 $("#bkNewBtn").onclick = () => { $("#bkNew").hidden = !$("#bkNew").hidden; };
+// ---- brand kits + book look
+const br = { data: null, cur: null };
+async function brandData(fresh) { if (!br.data || fresh) br.data = await api("/api/brand"); return br.data; }
+function previewImg(kit, tpl) {
+  const img = el("img", { class: "br-prev", alt: `Preview: ${tpl} template`, src: `/api/brand/preview?kit=${encodeURIComponent(kit || "")}&template=${encodeURIComponent(tpl)}&t=${Date.now()}` });
+  img.onerror = () => { img.alt = "Preview failed"; };
+  return img;
+}
+async function lookCard(b) {
+  let d; try { d = await brandData(); } catch (e) { return el("div", { class: "hint", text: e.message }); }
+  const kitSel = el("select", {}, el("option", { value: "", text: "No brand kit" }), ...d.kits.map(k => el("option", { value: k.name, text: k.name + (k.default ? " (default)" : ""), selected: k.name === b.brand })));
+  const tplSel = el("select", {}, el("option", { value: "", text: `Usual (${b.look || "classic"})` }),
+    ...Object.entries(d.templates).map(([k, v]) => el("option", { value: k, text: `${k}: ${v}`, selected: k === b.template })));
+  const holder = el("div");
+  const show = () => holder.replaceChildren(previewImg(kitSel.value, tplSel.value || (kitSel.value ? (b.look || "modern") : "classic")));
+  kitSel.onchange = tplSel.onchange = show; show();
+  return el("details", { class: "bk-card" }, el("summary", { text: `Look: ${b.look || "classic"} template${b.brand ? " · " + b.brand : ""}` }),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Brand kit" }), kitSel),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Template" }), tplSel)),
+    holder,
+    el("div", { class: "actions" }, el("button", { class: "btn sm primary", type: "button", text: "Save look",
+      onclick: () => bookAction({ action: "look", brand_kit: kitSel.value, template: tplSel.value }) }),
+      el("span", { class: "hint", text: "Sample pages: cover, title page, chapter opener. Workbook and bold use colour (KDP prints them in greys on white paper)." })));
+}
+async function renderBrand(pick) {
+  const box = $("#bkBrand");
+  let d; try { d = await brandData(true); } catch (e) { toast(e.message, true); return; }
+  if (pick !== undefined) br.cur = pick;
+  if (br.cur && !d.kits.some(k => k.name === br.cur)) br.cur = null;
+  if (br.cur === null && d.kits.length) br.cur = (d.kits.find(k => k.default) || d.kits[0]).name;
+  const k = d.kits.find(x => x.name === br.cur) || { colors: {}, cta: {} };
+  const isNew = !d.kits.some(x => x.name === br.cur);
+  const sel = el("select", { "aria-label": "Brand kit" }, ...d.kits.map(x => el("option", { value: x.name, text: x.name + (x.default ? " (default)" : ""), selected: x.name === br.cur })),
+    el("option", { value: "__new", text: "+ New kit", selected: isNew }));
+  sel.onchange = () => renderBrand(sel.value === "__new" ? "" : sel.value);
+  const inp = (val, ph) => { const i = el("input", { type: "text", placeholder: ph || "" }); i.value = val || ""; return i; };
+  const f = { name: inp(k.name, "Aldra Miller Books"), author: inp(k.author, "name on the books"), tagline: inp(k.tagline, "short line on lead-magnet covers"),
+    website: inp(k.website, "example.com"), socials: inp((k.socials || []).join(", "), "@handle, youtube.com/@channel") };
+  if (!isNew) f.name.disabled = true;
+  const col = {}; const cbox = el("div", { class: "br-colors" });
+  for (const [key, label] of [["primary", "Primary"], ["accent", "Accent"], ["ink", "Text"], ["paper", "Page"]]) {
+    col[key] = el("input", { type: "color", value: (k.colors || {})[key] || d.defaults[key] });
+    cbox.append(el("label", {}, label, col[key]));
+  }
+  const fonts = el("select", {}, ...Object.entries(d.pairs).map(([key, v]) => el("option", { value: key, text: `${key}: ${v}`, selected: key === (k.fonts || "classic") })));
+  const tpl = el("select", {}, el("option", { value: "", text: "By book kind" }), ...Object.entries(d.templates).map(([key, v]) => el("option", { value: key, text: `${key}: ${v}`, selected: key === k.template })));
+  const about = el("textarea", { style: "min-height:70px", placeholder: "About the author: a short bio for the last pages" }); about.value = k.about || "";
+  const cta = k.cta || {};
+  const c = { heading: inp(cta.heading, "Get the free scorecard"), text: inp(cta.text, "One or two sentences on what they get"), button: inp(cta.button, "Download it"), url: inp(cta.url, "https://example.com/start") };
+  const mkDefault = el("input", { type: "checkbox", checked: !!k.default });
+  const prevTpl = el("select", {}, ...Object.keys(d.templates).map(t => el("option", { value: t, text: t, selected: t === (k.template || "modern") })));
+  const prev = el("div");
+  const showPrev = () => prev.replaceChildren(isNew ? el("div", { class: "hint", text: "Save the kit to see a preview." }) : previewImg(k.name, prevTpl.value));
+  prevTpl.onchange = showPrev; showPrev();
+  const upload = (which) => {
+    const fi = el("input", { type: "file", accept: ".png,.jpg,.jpeg,.webp,.svg", style: "max-width:220px" });
+    fi.onchange = async () => {
+      if (!fi.files[0]) return; if (isNew) { toast("Save the kit first", true); return; }
+      const fd = new FormData(); fd.append("file", fi.files[0]); fd.append("name", k.name); fd.append("which", which);
+      try { const r = await fetch("/api/brand/logo", { method: "POST", headers: { "X-Jarvis": "1" }, body: fd });
+        const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); toast(j.message); renderBrand(k.name); }
+      catch (e) { toast(e.message, true); }
+    };
+    return fi;
+  };
+  const logoNow = (key) => k[key] ? el("img", { class: "br-logo", src: `/api/brand/logo-file?name=${encodeURIComponent(k.name)}&which=${key}&t=${Date.now()}`, alt: "" }) : el("span", { class: "hint", text: "none" });
+  const save = async () => {
+    const name = f.name.value.trim(); if (!name) { toast("Give the kit a name", true); return; }
+    try {
+      const r = await api("/api/brand/save", { name, author: f.author.value, tagline: f.tagline.value, website: f.website.value, socials: f.socials.value,
+        about: about.value, fonts: fonts.value, template: tpl.value, make_default: mkDefault.checked,
+        colors: Object.fromEntries(Object.entries(col).map(([key, i]) => [key, i.value])),
+        cta: Object.fromEntries(Object.entries(c).map(([key, i]) => [key, i.value])) });
+      toast(r.message); renderBrand(r.kit.name); if (bk.title) loadBook();
+    } catch (e) { toast(e.message, true); }
+  };
+  const notes = (d.notes[k.name] || []).filter(n => !n.startsWith("No logo"));
+  box.replaceChildren(
+    el("div", { class: "bk-bar" }, el("b", { text: "Brand kit" }), sel, el("span", { class: "hint", text: "Logo, colours, fonts, bio and call to action for books, lead magnets, show notes and quote cards." })),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Kit name" }), f.name),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Author" }), f.author),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Tagline" }), f.tagline)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Website" }), f.website),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Socials (comma separated)" }), f.socials)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Colours" }), cbox),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Fonts" }), fonts),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Usual template" }), tpl)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Logo" }), el("div", {}, logoNow("logo"), " ", upload("logo"))),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Light logo (for dark backgrounds, optional)" }), el("div", {}, logoNow("logo_light"), " ", upload("logo_light")))),
+    el("div", { class: "field" }, el("label", { class: "f", text: "About the author" }), about),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Call to action: heading" }), c.heading),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Text" }), c.text)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Button" }), c.button),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Link" }), c.url)),
+    el("div", { class: "hint", text: notes.join(" "), hidden: !notes.length }),
+    el("div", { class: "actions" }, el("button", { class: "btn primary", type: "button", text: "Save kit", onclick: save }),
+      el("label", { class: "check" }, mkDefault, " Default for new imports"),
+      isNew ? null : el("button", { class: "btn sm ghost", type: "button", text: "Delete kit", onclick: async () => {
+        if (!confirm(`Delete the brand kit '${k.name}'? Books that use it go back to unbranded at their next build.`)) return;
+        try { const r = await api("/api/brand/save", { name: k.name, delete: true }); toast(r.message); renderBrand(null); } catch (e) { toast(e.message, true); } } })),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Preview template" }), prevTpl)), prev);
+}
+$("#bkBrandBtn").onclick = () => { const b = $("#bkBrand"); b.hidden = !b.hidden; if (!b.hidden) renderBrand(); };
 $("#bkFolderBtn").onclick = () => api("/api/open", { path: (bk.title && bk.folder) || "books/" }).then(r => toast(r.message)).catch(e => toast(e.message, true));
 $("#bkCreate").onclick = async () => {
   const title = $("#bkTitle").value.trim();

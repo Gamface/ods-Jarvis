@@ -24,7 +24,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import ingest
+from . import brand, ingest
 from .books.layout import CHROME
 
 FOLDERS = {"show_notes": "show-notes", "marketing_pack": "marketing-pack"}
@@ -170,6 +170,14 @@ def brief(name: str, output: str) -> str:
                                  f"the recording is {_ts(dur) if dur else 'of unknown length'}"
                                  if media else "for a document, use passage ids as 'time' (e.g. \"s4\")"),
                  "people/resources: only what the source actually mentions; no invented links"]
+        try:
+            kit = brand.load(meta.get("brand") or None, required=False) if meta.get("brand") != "" else None
+        except ValueError:
+            kit = None
+        cta = (kit or {}).get("cta") or {}
+        if cta.get("url") or (kit or {}).get("website"):
+            rules.append(f"cta: the operator's own call to action, e.g. {cta.get('url') or kit.get('website')}"
+                         + (f" ({cta['heading']})" if cta.get("heading") else ""))
     else:
         shape = MARKETING_SHAPE
         rules = ["posts: 1-2 per platform for linkedin, x, threads, instagram, facebook; "
@@ -178,6 +186,16 @@ def brief(name: str, output: str) -> str:
                               if media and dur else "leave [] (the source isn't a recording)"),
                  f"quote_cards: up to {MAX_CARDS}, each a striking line under 30 words",
                  "colors: optional; pick ones that suit the topic, readable together"]
+        try:
+            kit = brand.load(meta.get("brand") or None, required=False) if meta.get("brand") != "" else None
+        except ValueError:
+            kit = None
+        if kit:
+            rules[-1] = f"colors: leave out; the cards use the '{kit['name']}' brand kit"
+            cta = (kit.get("cta") or {})
+            if cta.get("url") or kit.get("website"):
+                rules.append(f"call to action: point to {cta.get('url') or kit.get('website')}"
+                             + (f" ({cta['heading']})" if cta.get("heading") else "") + " where a CTA fits")
     rules += ["quotes and quote_cards: copy WORD FOR WORD from the source and give its passage id; "
               "anything that isn't found is rejected, so paraphrase without quote marks instead",
               "credit the original author/speaker by name where you use their ideas; your own words otherwise",
@@ -334,6 +352,32 @@ table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:4px 8px;font-
 @media print{body{margin:0}}"""
 
 
+def _brand_bits(kit: dict | None, dest: Path) -> tuple[str, str, str, list[Path]]:
+    """(css, header, footer, files) that brand an HTML output: kit fonts and colours, the logo
+    (copied next to the page so the folder/zip stays self-contained), website and socials."""
+    if not kit:
+        return "", "", "", []
+    c = brand.colors(kit)
+    head, body = brand.fonts(kit)
+    hc, ac = brand.heading_color(kit), brand.accent_text(kit)
+    css = (f"body{{font-family:{body};color:{c['ink']};background:{c['paper']}}}h1,h2,h3,.bh{{font-family:{head}}}"
+           f"h1,h2{{color:{hc}}}h2{{border-bottom:2px solid {c['accent']}}}blockquote{{border-left-color:{c['accent']}}}"
+           f"a{{color:{ac}}}.bh{{display:flex;align-items:center;gap:12px;padding-bottom:14px;margin-bottom:18px;"
+           f"border-bottom:1px solid #e5e5e5;font-weight:700;color:{hc}}}.bh img{{max-height:44px;max-width:220px}}"
+           f".bf{{margin-top:40px;padding-top:14px;border-top:1px solid #e5e5e5;font-size:14px;color:#666}}")
+    files, logo = [], ""
+    lp = Path(kit.get("logo") or "")
+    if lp.is_file():
+        f = dest / f"logo{lp.suffix.lower()}"
+        shutil.copy2(lp, f)
+        files.append(f)
+        logo = f"<img src='{f.name}' alt='{_e(kit['name'])}'>"
+    header = f"<header class=bh>{logo}{'' if logo else _e(kit['name'])}</header>"
+    bits = [x for x in [kit.get("website")] + list(kit.get("socials") or []) if x]
+    footer = f"<footer class=bf>{_e(kit['name'])}" + (" · " + " · ".join(_e(x) for x in bits) if bits else "") + "</footer>"
+    return css, header, footer, files
+
+
 def _e(t) -> str:
     return html.escape(str(t or ""))
 
@@ -377,7 +421,7 @@ def _source_line(pkg: dict) -> str:
     return f"Source: {pkg['title']}" + (f" — {who}" if who else "") + f" ({pkg['source']['uri']})"
 
 
-def _show_notes_files(n: dict, pkg: dict, dest: Path) -> list[Path]:
+def _show_notes_files(n: dict, pkg: dict, dest: Path, kit: dict | None = None) -> list[Path]:
     md = [f"# {n['title']}", "", n["summary"], ""]
     if n["description"]:
         md += [n["description"], ""]
@@ -416,9 +460,11 @@ def _show_notes_files(n: dict, pkg: dict, dest: Path) -> list[Path]:
             for r in n["resources"]] + ["</ul>"]
     if n["cta"]:
         h += [f"<p><b>{_e(n['cta'])}</b></p>"]
-    page = f"<!doctype html><meta charset=utf-8><title>{_e(n['title'])}</title><style>{CSS}</style>" + "\n".join(h)
+    bcss, bhead, bfoot, bfiles = _brand_bits(kit, dest)
+    page = (f"<!doctype html><meta charset=utf-8><title>{_e(n['title'])}</title><style>{CSS}{bcss}</style>"
+            + bhead + "\n".join(h) + bfoot)
     (dest / "show-notes.html").write_text(page)
-    files = [dest / "show-notes.md", dest / "show-notes.html"]
+    files = [dest / "show-notes.md", dest / "show-notes.html"] + bfiles
     if n["chapters"] and n["chapters"][0].get("secs") is not None:
         yt = [n["summary"], ""] + ([n["description"], ""] if n["description"] else [])
         yt += [f"{c['time']} {c['title']}" for c in n["chapters"]]
@@ -429,24 +475,38 @@ def _show_notes_files(n: dict, pkg: dict, dest: Path) -> list[Path]:
     return files
 
 
-def _card(q: dict, title: str, colors: list[str], dest: Path) -> Path:
+def _card(q: dict, title: str, colors: list[str], dest: Path, kit: dict | None = None) -> Path:
     bg, accent, fg = colors
+    head = "'Inter Display',Inter,sans-serif"
+    mark = foot = ""
+    if kit:
+        k = brand.colors(kit)
+        bg, accent, fg = k["primary"], k["accent"], brand.on(k["primary"])
+        head = brand.fonts(kit)[0]
+        lp = Path(kit.get("logo_light") or kit.get("logo") or "")
+        if lp.is_file():
+            plate = "" if kit.get("logo_light") or brand.on(bg) == "#111111" else "background:#fff;border-radius:10px;padding:10px 16px;"
+            mark = f"<div class=lg style='{plate}'><img src='{lp.as_uri()}' alt=''></div>"
+        foot = kit.get("website") or (kit.get("socials") or [""])[0] or ""
+        if foot:
+            mark += f"<div class=wb>{_e(foot)}</div>"
     n = len(q["text"])
     size = 74 if n < 60 else 62 if n < 110 else 52 if n < 160 else 44
     page = f"""<!doctype html><meta charset=utf-8><style>
-html,body{{margin:0;width:1080px;height:1080px;background:{bg};color:{fg};font-family:'Inter Display',Inter,sans-serif}}
+html,body{{margin:0;width:1080px;height:1080px;background:{bg};color:{fg};font-family:{head}}}
+.lg{{position:absolute;left:100px;bottom:80px;display:inline-block}}.wb{{position:absolute;right:100px;bottom:92px;font-size:26px;font-weight:600;color:{accent}}}.lg img{{max-height:64px;max-width:300px;display:block}}
 .w{{box-sizing:border-box;width:1080px;height:1080px;padding:110px 100px;display:flex;flex-direction:column;justify-content:center}}
 .m{{font-family:'DejaVu Serif',Georgia,serif;font-size:240px;line-height:.9;color:{accent};font-weight:700;height:120px}}
 .q{{font-size:{size}px;line-height:1.22;font-weight:600;letter-spacing:-.01em}}
 .s{{margin-top:48px;font-size:30px;font-weight:600;color:{accent}}}
 .t{{margin-top:8px;font-size:24px;opacity:.7}}</style>
 <div class=w><div class=m>“</div><div class=q>{_e(q['text'])}</div>
-<div class=s>{_e(q['speaker'] or '')}</div><div class=t>{_e(title)}</div></div>"""
+<div class=s>{_e(q['speaker'] or '')}</div><div class=t>{_e(title)}</div></div>{mark}"""
     with tempfile.TemporaryDirectory(prefix="jarvis-card-") as td:
         src = Path(td) / "card.html"
         src.write_text(page, encoding="utf-8")
         subprocess.run([CHROME, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                        f"--user-data-dir={td}/prof", "--window-size=1080,1080", "--force-device-scale-factor=1",
+                        f"--user-data-dir={td}/prof", "--allow-file-access-from-files", "--window-size=1080,1080", "--force-device-scale-factor=1",
                         "--virtual-time-budget=5000", f"--screenshot={dest}", src.as_uri()],
                        capture_output=True, text=True, timeout=120)
     if not dest.exists():
@@ -454,7 +514,7 @@ html,body{{margin:0;width:1080px;height:1080px;background:{bg};color:{fg};font-f
     return dest
 
 
-def _marketing_files(m: dict, pkg: dict, dest: Path) -> list[Path]:
+def _marketing_files(m: dict, pkg: dict, dest: Path, kit: dict | None = None) -> list[Path]:
     files = []
     md = [f"# Marketing pack: {pkg['title']}", "", f"_{_source_line(pkg)}_", ""]
     if m["hooks"]:
@@ -495,7 +555,7 @@ def _marketing_files(m: dict, pkg: dict, dest: Path) -> list[Path]:
         (dest / "cards").mkdir(exist_ok=True)
         md += ["## Quote cards", ""]
         for i, q in enumerate(m["quote_cards"], 1):
-            f = _card(q, pkg["title"], m["colors"], dest / "cards" / f"quote-{i:02d}.png")
+            f = _card(q, pkg["title"], m["colors"], dest / "cards" / f"quote-{i:02d}.png", kit)
             cards.append(f)
             files.append(f)
             md += [f"- cards/{f.name}: \"{q['text']}\" — {q['speaker']} ({q['ref']})"]
@@ -531,9 +591,12 @@ def _marketing_files(m: dict, pkg: dict, dest: Path) -> list[Path]:
     if any(m["seo"].values()):
         s = m["seo"]
         h += [f"<h2>SEO</h2><p><b>{_e(s['title'])}</b><br>{_e(s['description'])}<br><span class=meta>{_e(', '.join(s['keywords']))}</span></p>"]
+    bcss, bhead, bfoot, bfiles = _brand_bits(kit, dest)
     (dest / "marketing-pack.html").write_text(
-        f"<!doctype html><meta charset=utf-8><title>Marketing pack</title><style>{CSS}</style>" + "\n".join(h))
+        f"<!doctype html><meta charset=utf-8><title>Marketing pack</title><style>{CSS}{bcss}</style>" + bhead
+        + "\n".join(h) + bfoot)
     files.insert(1, dest / "marketing-pack.html")
+    files += bfiles
     zp = dest / "marketing-pack.zip"
     with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for f in files:
@@ -544,7 +607,9 @@ def _marketing_files(m: dict, pkg: dict, dest: Path) -> list[Path]:
 
 # ------------------------------------------------------------------ save / approve
 
-def draft(name: str, output: str, content=None, content_file: str | None = None, inbox: Path | None = None) -> dict:
+def draft(name: str, output: str, content=None, content_file: str | None = None, inbox: Path | None = None,
+          brand_kit: str | None = None) -> dict:
+    """brand_kit: a kit name, "" for none; None = the import's kit, else the default kit."""
     from . import importer
     d, pkg, meta = importer.load(name)
     if output not in FOLDERS:
@@ -559,10 +624,20 @@ def draft(name: str, output: str, content=None, content_file: str | None = None,
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     (dest / "draft.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
-    files = (_show_notes_files if output == "show_notes" else _marketing_files)(data, pkg, dest)
+    if brand_kit is not None:
+        meta["brand"] = brand.load(brand_kit)["name"] if brand_kit.strip() else ""
+    kit = None
+    if meta.get("brand") != "":
+        try:
+            kit = brand.load(meta.get("brand") or None, required=False)
+        except ValueError:
+            warnings.append(f"brand kit '{meta.get('brand')}' is gone: made it unbranded")
+    if kit and output == "marketing_pack" and (c.get("colors") or []):
+        warnings.append(f"used the '{kit['name']}' brand colours for the quote cards, not the suggested ones")
+    files = (_show_notes_files if output == "show_notes" else _marketing_files)(data, pkg, dest, kit)
     drafts = meta.setdefault("drafts", {})
     drafts[output] = {"status": "draft", "saved": _now(), "warnings": warnings,
-                      "files": [str(f.relative_to(d)) for f in files]}
+                      "files": [str(f.relative_to(d)) for f in files], "brand": (kit or {}).get("name")}
     importer._save_meta(d, meta)
     return {"dir": dest, "data": data, "warnings": warnings, "files": files}
 

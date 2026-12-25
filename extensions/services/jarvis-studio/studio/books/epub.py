@@ -7,6 +7,8 @@ import zipfile
 from pathlib import Path
 
 from .layout import text_html
+from . import templates
+from .. import brand
 
 e = html.escape
 CSS = """body { font-family: serif; line-height: 1.5; margin: 0 4%; }
@@ -52,7 +54,15 @@ def write_epub(book: dict, dest: Path, cover_jpg: Path | None, pictures: dict[in
         if label:
             toc.append((name, label))
 
-    add("style.css", CSS, "text/css", in_spine=False)
+    add("style.css", CSS + templates.epub_css(book), "text/css", in_spine=False)
+    kit = brand.for_book(book)
+    logo_tag = ""
+    lp = Path((kit or {}).get("logo") or "")
+    if lp.is_file():
+        mt = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+              ".svg": "image/svg+xml"}[lp.suffix.lower()]
+        add(f"images/logo{lp.suffix.lower()}", lp.read_bytes(), mt, in_spine=False)
+        logo_tag = f'<p class="pic"><img src="images/logo{lp.suffix.lower()}" alt="" style="max-height:4em"/></p>'
     if cover_jpg and cover_jpg.exists():
         add("images/cover.jpg", cover_jpg.read_bytes(), "image/jpeg", "cover-image", in_spine=False)
         add("cover.xhtml", _doc("Cover", '<div class="pic"><img class="cover" src="images/cover.jpg" alt="Cover"/></div>'),
@@ -60,7 +70,7 @@ def write_epub(book: dict, dest: Path, cover_jpg: Path | None, pictures: dict[in
     year = datetime.date.today().year
     add("title.xhtml", _doc(book["title"], f'<div class="title"><h1>{e(book["title"])}</h1>'
                                            + (f"<p><em>{e(L['subtitle'])}</em></p>" if L.get("subtitle") else "")
-                                           + f"<p>{e(author)}</p></div>"
+                                           + f"<p>{e(author)}</p>{logo_tag}</div>"
                                            f'<div class="copy"><p>Copyright © {year} {e(author)}. All rights reserved.</p></div>'),
         "application/xhtml+xml", label="Title page")
     if book.get("dedication"):
@@ -82,6 +92,21 @@ def write_epub(book: dict, dest: Path, cover_jpg: Path | None, pictures: dict[in
             body = (f'<section epub:type="chapter"><span class="label">Chapter {r["n"]}</span><h1>{e(r["title"])}</h1>'
                     f"{img}{_xhtml(text_html(r['text']))}</section>")
         add(name, _doc(r["title"], body), "application/xhtml+xml", label=r["title"] if book["kind"] != "picture" else None)
+    if kit and book["kind"] != "picture":
+        if kit.get("about"):
+            add("about.xhtml", _doc("About the author", '<section class="about"><h1>About the author</h1>'
+                                    + _xhtml(text_html(kit["about"])) + "</section>"),
+                "application/xhtml+xml", label="About the author")
+        cta = kit.get("cta") or {}
+        if cta.get("text") or cta.get("url"):
+            url = cta.get("url") or kit.get("website") or ""
+            href = url if url.startswith("http") else "https://" + url
+            add("next.xhtml", _doc(cta.get("heading") or "What next?",
+                                   f'<section class="cta"><h1>{e(cta.get("heading") or "What next?")}</h1>'
+                                   + _xhtml(text_html(cta.get("text") or ""))
+                                   + (f'<p class="url"><a href="{e(href)}">{e(cta.get("button") or url)}</a></p>' if url else "")
+                                   + "</section>"),
+                "application/xhtml+xml", label=cta.get("heading") or "What next?")
     nav_items = "".join(f'<li><a href="{n}">{e(t)}</a></li>' for n, t in toc)
     add("nav.xhtml", _doc("Contents", f'<nav epub:type="toc" id="toc"><h1>Contents</h1><ol>{nav_items}</ol></nav>'),
         "application/xhtml+xml", "nav", in_spine=book["kind"] == "ebook")

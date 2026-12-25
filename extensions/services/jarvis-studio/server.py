@@ -614,14 +614,17 @@ from studio.books import puzzles as book_puzzles_mod  # noqa: E402
 @guarded("book_new")
 def book_new(title: str, kind: str = "novel", brief: str = "", audience: str = "", author: str = "",
              trim: str | None = None, paper: str | None = None, style: str | None = None,
-             target_words: int | None = None, replace: bool = False) -> str:
+             target_words: int | None = None, replace: bool = False, brand_kit: str | None = None,
+             template: str | None = None) -> str:
     """Start a book project. kind: novel, ebook (nonfiction), picture (children's picture book) or
     puzzle (puzzle book). brief: what it's about, in the user's words. trim: 5x8, 5.5x8.5, 6x9
     (novel/ebook default), 7x10, 8x10, 8x8, 8.5x8.5 (picture default), 8.5x11 (puzzle default).
     paper: white, cream (novels), color (picture books). style: picture look for picture books.
     target_words: words per chapter (novel 2500, ebook 1500) or per page (picture 40).
+    brand_kit / template: see book_plan (only when the operator wants the book branded).
     Next: book_plan (plan + outline), then the user approves the outline."""
-    b = books.create(title, kind, brief, audience, author, trim, paper, style, target_words, replace)
+    b = books.create(title, kind, brief, audience, author, trim, paper, style, target_words, replace,
+                     brand_kit=brand_kit, template=template)
     nxt = ("Next: add puzzles with book_puzzles." if b["kind"] == "puzzle" else
            "Next: write the plan (story bible / ebook plan / character sheet) and the outline with book_plan, "
            "then show the outline to the user for approval.")
@@ -635,7 +638,8 @@ def book_plan(title: str, plan: str | None = None, outline: list | str | None = 
               dedication: str | None = None, author: str | None = None, subtitle: str | None = None,
               target_words: int | None = None, approve: bool = False,
               cover_colors: list | str | None = None, cover_image: str | None = None,
-              cover_has_text: bool | None = None) -> str:
+              cover_has_text: bool | None = None, brand_kit: str | None = None,
+              template: str | None = None) -> str:
     """Save the book's plan and outline. plan: the story bible (novel: premise, characters, setting,
     tone, ending), ebook plan (reader, promise, key ideas) or theme sheet. outline: a list of
     {"title", "summary"} per chapter (picture books: one per page, with "picture"). characters:
@@ -652,11 +656,17 @@ def book_plan(title: str, plan: str | None = None, outline: list | str | None = 
     The path is a HOST path (~/Music/Jarvis/..., ~/Downloads files after studio_import_file):
     the Studio reads it directly even though your own file tools can't see those folders.
     Then run book_build to remake the covers.
+    brand_kit: a brand kit name (brand_kit tool) to brand the book: its fonts and colours, logo on
+    the title page and back cover, About-the-author and call-to-action pages at the end; "" = none.
+    template (novels/ebooks): classic (plain, black-and-white safe), modern (sans headings, open
+    paragraphs), workbook (lead magnet: colour title page and chapter bands, checklists, letter
+    size suits it), bold (big colour chapter openers); "" = by kind. Colour templates print in
+    greys on white/cream KDP paper. Rebuild with book_build to see it.
     A changed outline needs approval again. approve=True ONLY when the user
     has said the outline is OK (they can also approve on the dashboard's Books tab)."""
     b = books.set_plan(title, plan, outline, characters, style, cover, dedication, author, subtitle,
                        target_words, approve, cover_colors=cover_colors, cover_image=cover_image,
-                       cover_has_text=cover_has_text)
+                       cover_has_text=cover_has_text, brand_kit=brand_kit, template=template)
     rows = books.chapter_rows(b)
     head = (f"Saved. Outline ({len(rows)}):\n" + "\n".join(f"{r['n']}. {r['title']} — {r['summary']}" for r in rows)
             if rows else "Saved the plan. Add the outline next.")
@@ -1005,20 +1015,21 @@ def import_brief(name: str, output: str = "show_notes") -> str:
 @mcp.tool()
 @guarded("import_draft")
 def import_draft(name: str, output: str, content: dict | str | None = None,
-                 content_file: str | None = None) -> str:
+                 content_file: str | None = None, brand_kit: str | None = None) -> str:
     """SHOW NOTES / MARKETING PACK, step 2: save the draft (JSON in import_brief's shape). Quotes
     and quote cards must be word for word from the source or the save is refused with a list to
     fix; times must exist in the recording. Renders Markdown + HTML (show notes also a YouTube
     description; marketing packs also post files, quote-card pictures and a zip). Long JSON:
     write it to /opt/data/books-inbox/<name>.json with write_file and pass content_file. Saving
-    again replaces the draft. Then show the operator and wait for their approval."""
+    again replaces the draft. The default brand kit styles the pages and quote cards (brand_kit:
+    another kit's name, or "" for none). Then show the operator and wait for their approval."""
     from studio import repurpose
     out = importer._output(output)
     if out not in repurpose.FOLDERS:
         raise ValueError("import_draft is for show_notes and marketing_pack; books use import_propose.")
     if content is None and not content_file:
         raise ValueError("Pass content (JSON) or content_file.")
-    res = repurpose.draft(name, out, content, content_file, BOOK_INBOX)
+    res = repurpose.draft(name, out, content, content_file, BOOK_INBOX, brand_kit=brand_kit)
     return repurpose.summary(res, out)
 
 
@@ -1046,20 +1057,66 @@ def import_cut_clips(name: str, clips: str | None = None, aspects: str = "9:16",
 @mcp.tool()
 @guarded("import_approve")
 def import_approve(name: str, title: str | None = None, author: str | None = None,
-                   output: str | None = None) -> str:
+                   output: str | None = None, brand_kit: str | None = None, template: str | None = None) -> str:
     """ONLY after the operator said yes in this chat. Default (or output=ebook/lead_magnet): creates
     the book project from the proposal, outline approved, chapters linked to their source passages
     (book_context shows them while you write). output=show_notes or marketing_pack: marks that
-    draft approved (final). Never post, send or publish it anywhere yourself."""
+    draft approved (final). Never post, send or publish it anywhere yourself. The book uses the
+    default brand kit unless brand_kit names another ("" = unbranded); lead magnets get the
+    workbook template at letter size (template overrides, see book_plan)."""
     if output:
         out = importer._output(output)
         if out in importer.DOCS:
             from studio import repurpose
             repurpose.approve(name, out)
             return f"{importer.DOCS[out]} approved. The files are in the import's outputs folder."
-    b = importer.approve(name, title, author)
-    return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved). "
+    b = importer.approve(name, title, author, brand_kit, template)
+    from studio.books.templates import resolve
+    st = resolve(b)
+    look = f" Look: {st['name']} template" + (f", brand kit '{b['brand']}'." if st["kit"] else ", no brand kit.")
+    return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved).{look} "
             f"Write it with book_context + book_write, chapter by chapter.")
+
+
+@mcp.tool()
+@guarded("brand_kit")
+def brand_kit(name: str | None = None, colors: dict | list | str | None = None, fonts: str | None = None,
+              logo: str | None = None, logo_light: str | None = None, author: str | None = None,
+              tagline: str | None = None, website: str | None = None, socials: list | str | None = None,
+              about: str | None = None, cta: dict | str | None = None, template: str | None = None,
+              make_default: bool = False, delete: bool = False) -> str:
+    """The operator's BRAND KITS for books, lead magnets, show notes and quote cards. No arguments:
+    list kits, font pairs and templates. name only: show that kit. name + fields: create or update
+    it (ONLY with details the operator gave you; never invent a website, bio or offer).
+    colors: {"primary": "#14213d", "accent": "#fca311", "ink": text, "paper": page} (ink/paper
+    optional). fonts: classic, modern, editorial, geometric, friendly, elegant or bookish.
+    logo: a HOST image path (PNG/SVG/JPEG, e.g. ~/Pictures/logo.png or a dashboard upload);
+    logo_light: a white/light version for dark backgrounds; "" removes. about: author bio for the
+    book's About page. cta: {"heading", "text", "button", "url"} for the closing call-to-action
+    page. template: the kit's usual book template (classic, modern, workbook, bold). The first kit
+    becomes the default; make_default=True switches. New imports use the default kit; existing
+    books change only with book_plan(brand_kit=...). delete=True removes the kit."""
+    from studio import brand
+    from studio.books.templates import TEMPLATES
+    if delete:
+        if not name:
+            raise ValueError("Name the kit to delete.")
+        brand.delete(name)
+        return f"Deleted the brand kit '{name}'."
+    fields = dict(fonts=fonts, author=author, tagline=tagline, website=website, socials=socials, about=about,
+                  template=template)
+    if name and (colors is not None or logo is not None or logo_light is not None or cta is not None
+                 or make_default or any(v is not None for v in fields.values())):
+        kit = brand.save(name, colors=colors, logo=logo, logo_light=logo_light, cta=cta, make_default=make_default,
+                         **fields)
+        return "Saved.\n" + brand.describe(kit) + "\nRebuild a book (book_build) to see it."
+    if name:
+        return brand.describe(brand.load(name))
+    kits = brand.list_kits()
+    out = ["Brand kits: " + (", ".join(k["name"] + (" (default)" if k["default"] else "") for k in kits) or "none yet")]
+    out.append("Font pairs: " + "; ".join(f"{k}: {v[2]}" for k, v in brand.FONT_PAIRS.items()))
+    out.append("Templates: " + "; ".join(f"{k}: {v[0]}" for k, v in TEMPLATES.items()))
+    return "\n".join(out)
 
 
 @mcp.tool()

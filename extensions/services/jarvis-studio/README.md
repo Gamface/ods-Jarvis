@@ -63,6 +63,29 @@ Novels, nonfiction ebooks, children's picture books and puzzle books. Hermes wri
 
 Hermes tools: `book_new`, `book_plan`, `book_context`, `book_write`, `book_puzzles`, `book_listing`, `book_build`, `book_status`. Nothing is uploaded to KDP; the user publishes.
 
+### Brand kits and templates (`studio/brand.py`, `studio/books/templates.py`)
+A brand kit holds a logo (plus an optional light version for dark backgrounds), colours
+(primary, accent, text, page), a font pair from installed fonts (classic, modern, editorial,
+geometric, friendly, elegant, bookish), author, tagline, website, socials, an About-the-author
+bio and a call to action (heading, text, button, link). Kits live in
+`~/ods/data/jarvis-studio/brands/<slug>/` (`JARVIS_BRANDS`); the first is the default.
+
+Novels and ebooks pick a page template: **classic** (the original trade layout, black-and-white
+safe), **modern** (sans headings, open paragraphs, accent rules, tinted quote boxes),
+**workbook** (lead magnets: colour title page, colour chapter bands, checkbox lists, callouts,
+website and page number in the footer) or **bold** (large colour chapter openers with the
+number). A branded book gets the kit's fonts and colours, the logo on the title page and back
+cover, About-the-author and call-to-action pages at the end (also in the EPUB) and, with no
+cover picture, a typographic front cover. Dark logos sit on a small white plate on dark fills.
+Unbranded classic books lay out exactly as before. A book is branded only when its `brand` names
+a kit (new imports take the default kit; lead magnets also get workbook at 8.5x11 and no KDP
+padding on PDF-only builds), so setting a default never changes books already built. Colour
+templates print in greys on white or cream KDP paper; the build says so. Show notes and
+marketing-pack pages get the kit's fonts, colours, logo and links; quote cards use the kit's
+colours with the logo and website. Tools: `brand_kit`; `book_new`/`book_plan`/`import_approve`
+take `brand_kit` and `template`, `import_draft` takes `brand_kit`. Dashboard: Book studio →
+**Brand kit** (edit, upload logos, live preview of each template) and each book's **Look** card.
+
 ## Dashboard
 
 Open **http://127.0.0.1:7722**, or **Jarvis Studio** in the app menu. It runs as the `jarvis-studio-dashboard` user service and only answers on this computer.

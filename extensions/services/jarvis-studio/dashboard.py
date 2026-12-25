@@ -493,6 +493,10 @@ async def api_book(request):
     keep = {k: b.get(k) for k in ("title", "kind", "brief", "audience", "author", "trim", "paper", "style", "plan",
                                    "characters", "approved", "approved_at", "status", "target_words", "listing",
                                    "dedication", "built")}
+    keep["brand"], keep["template"] = b.get("brand") or "", b.get("template") or ""
+    if b["kind"] in ("novel", "ebook"):
+        from studio.books.templates import resolve
+        keep["look"] = resolve(b)["name"]
     keep["status_text"] = books.STATUS_TEXT.get(b.get("status"), "")
     keep["label"] = books.KINDS[b["kind"]]["label"]
     return ok(book=keep, rows=rows, puzzles=puzzles, files=files, folder=_rel(books.book_dir(b["title"])))
@@ -535,6 +539,9 @@ async def api_book_action(request):
     elif action == "remove_puzzle":
         books.add_puzzles(title, None, remove=int(d.get("n", 0)))
         msg = "Puzzle removed."
+    elif action == "look":
+        b = books.set_plan(title, brand_kit=d.get("brand_kit") or "", template=d.get("template") or "")
+        msg = "Saved the look. Build again to see it in the files."
     elif action == "build":
         b = books.load(title)
         fm = book_build.formats_for(b, d.get("formats") or None)
@@ -781,6 +788,86 @@ async def api_import_action(request):
     raise ValueError("unknown action")
 
 
+async def api_brand(request):
+    from studio import brand
+    from studio.books.templates import TEMPLATES
+    return ok(kits=brand.list_kits(), pairs={k: v[2] for k, v in brand.FONT_PAIRS.items()},
+              templates={k: v[0] for k, v in TEMPLATES.items()}, defaults=brand.DEFAULTS,
+              notes={k["name"]: brand.warnings(k) for k in brand.list_kits()})
+
+
+async def api_brand_save(request):
+    from studio import brand
+    d = await body(request)
+    if d.get("delete"):
+        brand.delete(d.get("name", ""))
+        audit("brand_delete", name=d.get("name"))
+        return ok(message=f"Deleted the brand kit '{d.get('name')}'.")
+    fields = {k: d.get(k) for k in ("author", "tagline", "website", "socials", "about", "fonts", "template")}
+    kit = brand.save(d.get("name", ""), colors=d.get("colors"), cta=d.get("cta"),
+                     make_default=bool(d.get("make_default")), **fields)
+    audit("brand_save", name=kit["name"])
+    w = brand.warnings(kit)
+    return ok(kit=kit, message=f"Saved '{kit['name']}'." + (" " + w[0] if w and "logo" not in w[0] else ""))
+
+
+async def api_brand_logo(request):
+    if request.headers.get("x-jarvis") != "1":
+        raise PermissionError("missing X-Jarvis header")
+    from studio import brand
+    from studio.design import UPLOADS_HOST
+    form = await request.form(max_files=1, max_part_size=8_000_000)
+    item, name, which = form.get("file"), str(form.get("name") or ""), str(form.get("which") or "logo")
+    if which not in ("logo", "logo_light"):
+        raise ValueError("which: logo or logo_light")
+    if item is None or not getattr(item, "filename", ""):
+        raise ValueError("No file sent")
+    ext = Path(item.filename).suffix.lower()
+    if ext not in brand.LOGO_TYPES:
+        raise ValueError("Upload a PNG, JPEG, WebP or SVG logo")
+    folder = UPLOADS_HOST / "brand"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{safe_name(Path(item.filename).stem)[:60] or 'logo'}{ext}"
+    dest.write_bytes(await item.read())
+    kit = brand.save(name, **{which: str(dest)})
+    audit("brand_logo", name=kit["name"], which=which)
+    return ok(kit=kit, message="Logo saved." if which == "logo" else "Light logo saved.")
+
+
+async def api_brand_logo_file(request):
+    from studio import brand
+    kit = brand.load(request.query_params.get("name", ""))
+    which = request.query_params.get("which", "logo")
+    p = Path(kit.get(which) or "") if which in ("logo", "logo_light") else Path()
+    if not p.is_file() or not p.resolve().is_relative_to(brand.BRANDS.resolve()):
+        raise FileNotFoundError("no logo")
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
+
+
+async def api_brand_preview(request):
+    import hashlib
+    import json as _json
+    from studio import brand
+    from studio.books import templates
+    q = request.query_params
+    kit_name, tpl = q.get("kit") or "", q.get("template") or "modern"
+    if tpl not in templates.TEMPLATES:
+        raise ValueError("unknown template")
+    kit = brand.load(kit_name) if kit_name else None
+    key = hashlib.sha1((_json.dumps(kit, sort_keys=True) + tpl).encode()).hexdigest()[:16]
+    cache = brand.BRANDS / ".previews"
+    png = cache / f"{key}.png"
+    if not png.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        for old in sorted(cache.glob("*.png"), key=lambda f: f.stat().st_mtime)[:-40]:
+            old.unlink()
+        import tempfile as _tf
+        from starlette.concurrency import run_in_threadpool
+        with _tf.TemporaryDirectory(dir=cache) as td:
+            await run_in_threadpool(templates.preview, kit_name or None, tpl, png, Path(td))
+    return FileResponse(png, headers={"Cache-Control": "no-store"})
+
+
 async def api_photos_upload(request):
     # Multipart, so no JSON check; the X-Jarvis header still blocks other websites.
     if request.headers.get("x-jarvis") != "1":
@@ -954,6 +1041,11 @@ routes = [
     Route("/api/import/add", api_import_add, methods=["POST"]),
     Route("/api/import/upload", api_import_upload, methods=["POST"]),
     Route("/api/import/action", api_import_action, methods=["POST"]),
+    Route("/api/brand", api_brand),
+    Route("/api/brand/save", api_brand_save, methods=["POST"]),
+    Route("/api/brand/logo", api_brand_logo, methods=["POST"]),
+    Route("/api/brand/preview", api_brand_preview),
+    Route("/api/brand/logo-file", api_brand_logo_file),
     Route("/api/photos", api_photos),
     Route("/api/photos/upload", api_photos_upload, methods=["POST"]),
     Route("/api/photos/import", api_photos_import, methods=["POST"]),

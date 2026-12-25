@@ -317,8 +317,11 @@ def set_outline_text(name: str, text: str) -> dict:
                    p.get("subtitle", ""), meta.get("output"), p.get("author", ""), p.get("notes", ""))
 
 
-def approve(name: str, title: str | None = None, author: str | None = None) -> dict:
-    """Turn the approved proposal into a book project (outline approved, chapters linked to sources)."""
+def approve(name: str, title: str | None = None, author: str | None = None, brand_kit: str | None = None,
+            template: str | None = None) -> dict:
+    """Turn the approved proposal into a book project (outline approved, chapters linked to sources).
+    brand_kit: a kit name, "" for unbranded, None = the default kit if there is one. Lead magnets get
+    the workbook template at letter size."""
     d, pkg, meta = load(name)
     p = meta.get("proposal")
     if not p:
@@ -330,8 +333,17 @@ def approve(name: str, title: str | None = None, author: str | None = None) -> d
     brief = p.get("promise") or ""
     brief += (f"\n\nBuilt from: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})."
               " Use the linked source passages for facts, examples and quotations; quote word for word.")
+    from . import brand
+    if brand_kit is None:
+        kit = brand.load(None, required=False)
+        brand_kit = kit["name"] if kit else ""
+    lead = meta.get("output") == "lead_magnet"
+    if template is None and lead:
+        template = "workbook"
+    kit_author = (brand.load(brand_kit) if brand_kit else {}).get("author", "")
     b = books.create(title, out["kind"], brief.strip(), p.get("audience", ""),
-                     author or p.get("author", ""), target_words=out["target_words"])
+                     author or p.get("author", "") or kit_author, target_words=out["target_words"],
+                     trim="8.5x11" if lead else None, brand_kit=brand_kit, template=template)
     bd = books.book_dir(b["title"])
     src_dir = bd / "sources"
     if src_dir.exists():

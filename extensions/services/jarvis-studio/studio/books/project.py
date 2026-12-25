@@ -90,7 +90,8 @@ def _kind(kind: str | None) -> str:
 
 def create(title: str, kind: str, brief: str = "", audience: str = "", author: str = "",
            trim: str | None = None, paper: str | None = None, style: str | None = None,
-           target_words: int | None = None, replace: bool = False) -> dict:
+           target_words: int | None = None, replace: bool = False, brand_kit: str | None = None,
+           template: str | None = None) -> dict:
     kind = _kind(kind)
     title = (title or "").strip()[:120]
     d = book_dir(title)
@@ -113,15 +114,39 @@ def create(title: str, kind: str, brief: str = "", audience: str = "", author: s
             "target_words": int(target_words or k["target_words"]), "plan": "", "characters": {},
             "outline": [], "approved": False, "approved_at": None, "chapters": [], "puzzles": [],
             "listing": {}, "cover": {}, "dedication": "", "created": _now()}
+    _set_look(book, brand_kit, template)
     save(book)
     return book
+
+
+def _set_look(b: dict, brand_kit: str | None, template: str | None) -> None:
+    """brand_kit: a kit name ("" = unbranded); template: classic/modern/workbook/bold ("" = by kind/kit)."""
+    from .. import brand
+    from .templates import TEMPLATES
+    if brand_kit is not None:
+        if brand_kit.strip():
+            b["brand"] = brand.load(brand_kit)["name"]
+        else:
+            b.pop("brand", None)
+    if template is not None:
+        t = template.strip().lower()
+        if not t:
+            b.pop("template", None)
+        elif t not in TEMPLATES:
+            raise ValueError(f"template: one of {', '.join(TEMPLATES)}")
+        elif b["kind"] not in ("novel", "ebook"):
+            raise ValueError("Templates are for novels and ebooks (picture and puzzle books keep their own layout).")
+        else:
+            b["template"] = t
 
 
 def set_plan(title: str, plan: str | None = None, outline=None, characters=None, style: str | None = None,
              cover: str | None = None, dedication: str | None = None, author: str | None = None,
              subtitle: str | None = None, target_words: int | None = None, approve: bool = False,
-             cover_colors=None, cover_image: str | None = None, cover_has_text: bool | None = None) -> dict:
+             cover_colors=None, cover_image: str | None = None, cover_has_text: bool | None = None,
+             brand_kit: str | None = None, template: str | None = None) -> dict:
     b = load(title)
+    _set_look(b, brand_kit, template)
     if plan is not None:
         b["plan"] = plan.strip()[:20_000]
     if characters is not None:
@@ -415,6 +440,10 @@ def describe(title: str) -> str:
     trim_w, trim_h = TRIMS[b["trim"]]
     lines = [f"'{b['title']}' — {KINDS[b['kind']]['label']}, {b['trim']} in, {b['paper']} paper. "
              f"Status: {STATUS_TEXT.get(b['status'], b['status'])}."]
+    if b["kind"] in ("novel", "ebook") or b.get("brand"):
+        from .templates import resolve
+        st = resolve(b)
+        lines.append(f"Look: {st['name']} template, " + (f"brand kit '{b['brand']}'." if st["kit"] else "no brand kit."))
     if b["kind"] == "puzzle":
         from collections import Counter
         cnt = Counter(p["type"] for p in b.get("puzzles", []))
