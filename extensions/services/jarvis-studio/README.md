@@ -191,6 +191,21 @@ calls `import_approve`) → an approved ebook / lead-magnet book project with th
 `<book>/sources/`. `book_context` adds each chapter's linked passages; `book_write` lists quoted
 passages that aren't word for word in the source. Show notes and marketing packs: below.
 
+### Repurpose everything (`studio/handoff.py`)
+An import can make several outputs: ebook, lead magnet, show notes and marketing pack ("Make:
+Everything" on the Import tab, or `import_source(output="everything")`, or a comma list). Each
+wanted output is a part with its own state (not started, Jarvis drafting, waiting for you,
+approved); one import can hold both an ebook and a lead-magnet outline (different titles) and
+become two books. With more than one output, a `jarvis_draft` job per part runs
+`docker exec -u hermes ods-hermes hermes -z <brief>` once the import is in: Jarvis reads the
+source and saves the outline (`import_propose`) or draft (`import_draft`), never approving
+anything. These jobs run in their own queue lane (`jobqueue.LANES`) so renders don't wait for them.
+A job fails if Jarvis didn't save the part, and the dashboard offers "Try again"; "Draft again"
+replaces a waiting draft; "+ Lead magnet" etc. adds an output to an existing import
+(`import_repurpose` from chat). On this machine a 1,200-word sermon took about 30 minutes for
+all four parts. `import_approve` needs `output=` when both book outlines are waiting.
+Older imports (one proposal per import) are read as one part plus any drafts they have.
+
 ### Show notes and marketing packs (`studio/repurpose.py`)
 `import_brief(name, output)` gives Jarvis the JSON shape; `import_draft` checks it (quotes word for
 word in the source, times inside the recording, platform length limits) and renders to

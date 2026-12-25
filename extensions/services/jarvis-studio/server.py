@@ -939,39 +939,47 @@ def book_series_next() -> str:
 # --- content to book: import a source, propose an outline, user approves ------
 from studio import importer  # noqa: E402  (registers the "import" job)
 from studio import clipcut  # noqa: E402,F401  (registers the "clips" job)
+from studio import handoff  # noqa: E402,F401  (registers the "jarvis_draft" job)
 
 
 @mcp.tool()
 @guarded("import_source")
 def import_source(source: str, output: str = "ebook", title: str | None = None,
-                  language: str | None = None) -> str:
+                  language: str | None = None, jarvis_drafts: bool | None = None) -> str:
     """CONTENT TO BOOK, step 1: import a webpage or YouTube link, a Google Docs / Slides / Drive
     file link (the operator's own or shared with them, or 'anyone with the link'), a PDF, a Word
     file (.docx) or an audio/video recording so it can become a book. Runs in the background (recordings are
     transcribed locally with Whisper; scanned PDF pages are read with OCR, language picks the
     OCR language, e.g. 'en' or 'fr'); returns a job id: check it with studio_jobs. output:
-    ebook, lead_magnet, show_notes or marketing_pack (any import can make the others later too). Files: host paths
+    ebook, lead_magnet, show_notes or marketing_pack, several joined by commas, or "everything"
+    (all four: REPURPOSE EVERYTHING). With more than one output, background Jarvis runs draft each
+    part once the import is in (jarvis_drafts=False to do them yourself in chat); each part waits
+    for the operator's approval. Any import can make the others later too (import_repurpose). Files: host paths
     from studio_find_files, or /opt/data/uploads/... for dashboard uploads. Only import material
     the operator owns or has the right to reuse. Then: import_read, and import_propose (books) or
     import_brief + import_draft (show notes, marketing pack), and WAIT for the operator to approve
     (dashboard Import tab, or import_approve after they say yes)."""
     src = importer.check_source(source)
-    importer._output(output)
+    outs = importer.outputs_from(output)
+    auto = len(outs) > 1 if jarvis_drafts is None else bool(jarvis_drafts)
     job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
-                       {"source": src, "output": output, "title": title, "language": language})
-    return f"Queued import of {src}.\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
+                       {"source": src, "output": outs, "title": title, "language": language, "auto_draft": auto})
+    tail = (" When it's in, background Jarvis runs draft: " + ", ".join(importer.ALL_OUTPUTS[o] for o in outs)
+            + ". Tell the operator they'll be waiting on the Import tab." if auto else "")
+    return f"Queued import of {src}.{tail}\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
 
 
 @mcp.tool()
 @guarded("import_list")
 def import_list() -> str:
-    """Imported sources (content to book) with their status: imported, proposed, approved."""
+    """Imported sources (content to book) and where each wanted output stands (outline or draft
+    waiting for approval, approved, Jarvis drafting, not started)."""
     rows = importer.list_imports()
     if not rows:
         return "No imports yet. Use import_source."
-    return "\n".join(f"- {r['name']}: {r['kind']}, {r['words']} words, {r['images']} images — "
-                     f"{importer.STATUS_TEXT.get(r['status'], r['status'])}"
-                     + (f" (book: {r['book']})" if r.get("book") else "") for r in rows[:30])
+    return "\n".join(f"- {r['name']}: {r['kind']}, {r['words']} words, {r['images']} images — {r['status_text']}"
+                     + (" (books: " + ", ".join(r["books"].values()) + ")" if r.get("books") else "")
+                     for r in rows[:30])
 
 
 @mcp.tool()
@@ -992,10 +1000,11 @@ def import_propose(name: str, title: str, outline: list | str, audience: str = "
     audience: who it's for. promise: what the reader gets. notes: tone, what to cut (ads, small
     talk, repetition), anything the operator asked for. Then SHOW the proposal to the operator and
     stop: they approve it on the dashboard's Import tab or tell you to, and only then call
-    import_approve. Never approve on your own."""
+    import_approve. Never approve on your own. output: ebook or lead_magnet (an import can have
+    one of each, with different titles); default: the import's wanted book output."""
     meta = importer.propose(name, title, outline, audience, promise, subtitle, output, author, notes)
-    return ("Proposal saved, waiting for the operator's approval (dashboard: Import tab).\n\n"
-            + importer.proposal_view(meta["proposal"]))
+    return (f"{importer.ALL_OUTPUTS[meta['output_proposed']]} proposal saved, waiting for the operator's approval "
+            "(dashboard: Import tab).\n\n" + importer.proposal_view(meta["proposal"]))
 
 
 @mcp.tool()
@@ -1063,19 +1072,47 @@ def import_approve(name: str, title: str | None = None, author: str | None = Non
     (book_context shows them while you write). output=show_notes or marketing_pack: marks that
     draft approved (final). Never post, send or publish it anywhere yourself. The book uses the
     default brand kit unless brand_kit names another ("" = unbranded); lead magnets get the
-    workbook template at letter size (template overrides, see book_plan)."""
+    workbook template at letter size (template overrides, see book_plan). When both an ebook and
+    a lead-magnet outline are waiting, say which with output=ebook or output=lead_magnet."""
     if output:
         out = importer._output(output)
         if out in importer.DOCS:
             from studio import repurpose
             repurpose.approve(name, out)
             return f"{importer.DOCS[out]} approved. The files are in the import's outputs folder."
-    b = importer.approve(name, title, author, brand_kit, template)
+    b = importer.approve(name, title, author, brand_kit, template, output=output)
     from studio.books.templates import resolve
     st = resolve(b)
     look = f" Look: {st['name']} template" + (f", brand kit '{b['brand']}'." if st["kit"] else ", no brand kit.")
     return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved).{look} "
             f"Write it with book_context + book_write, chapter by chapter.")
+
+
+@mcp.tool()
+@guarded("import_repurpose")
+def import_repurpose(name: str, outputs: str = "everything", redo: bool = False) -> str:
+    """REPURPOSE EVERYTHING for an import that's already in: background Jarvis runs draft each
+    output that isn't drafted yet (outputs: "everything" or e.g. "lead_magnet, marketing_pack"),
+    one at a time, a few minutes each. redo=True drafts again even if a draft is waiting (not
+    approved ones). Each part waits for the operator's approval on the Import tab. Use when the
+    operator asks for it; to do one part yourself in chat, use import_propose / import_draft."""
+    from studio import handoff
+    d, pkg, meta = importer.load(name)
+    want = importer.outputs_from(outputs)
+    jobs, skipped = [], []
+    for o in want:
+        st = importer.part_state(meta, o)
+        if st == "approved" or (st in ("proposed", "draft") and not redo):
+            skipped.append(f"{importer.ALL_OUTPUTS[o]} ({importer.PART_TEXT[st]})")
+            continue
+        jobs.append(handoff.queue(d.name, o, via="hermes"))
+    out = []
+    if jobs:
+        out.append("Jarvis runs queued: " + ", ".join(f"{j['title']} [{j['id']}]" for j in jobs)
+                   + ". Each waits for approval on the Import tab when it's done.")
+    if skipped:
+        out.append("Skipped: " + "; ".join(skipped) + (" (redo=True to draft waiting ones again)" if not redo else ""))
+    return "\n".join(out) or "Nothing to do."
 
 
 @mcp.tool()

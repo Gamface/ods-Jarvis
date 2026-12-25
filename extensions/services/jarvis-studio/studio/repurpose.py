@@ -635,6 +635,8 @@ def draft(name: str, output: str, content=None, content_file: str | None = None,
     if kit and output == "marketing_pack" and (c.get("colors") or []):
         warnings.append(f"used the '{kit['name']}' brand colours for the quote cards, not the suggested ones")
     files = (_show_notes_files if output == "show_notes" else _marketing_files)(data, pkg, dest, kit)
+    if output not in meta.setdefault("outputs", []):
+        meta["outputs"].append(output)
     drafts = meta.setdefault("drafts", {})
     drafts[output] = {"status": "draft", "saved": _now(), "warnings": warnings,
                       "files": [str(f.relative_to(d)) for f in files], "brand": (kit or {}).get("name")}

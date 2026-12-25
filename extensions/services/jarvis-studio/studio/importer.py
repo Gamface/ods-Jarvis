@@ -31,13 +31,35 @@ DOCS = {"show_notes": "Show notes", "marketing_pack": "Marketing pack"}  # made 
 ALL_OUTPUTS = {**{k: v["label"] for k, v in OUTPUTS.items()}, **DOCS}
 OUTPUT_ALIASES = {"book": "ebook", "lead-magnet": "lead_magnet", "leadmagnet": "lead_magnet",
                   "guide": "lead_magnet", "checklist": "lead_magnet"}
+EVERYTHING = ("everything", "all", "repurpose_everything", "repurpose")
 STATUS_TEXT = {"imported": "Imported: ask Jarvis to propose an outline",
                "proposed": "Outline proposed: waiting for your approval",
-               "approved": "Approved: book project created"}
+               "approved": "Approved: book project created",
+               "working": "In progress", "review": "Waiting for your approval", "done": "All approved"}
+PART_TEXT = {"todo": "not started", "drafting": "Jarvis is drafting it", "proposed": "outline waiting for you",
+             "draft": "draft waiting for you", "approved": "approved", "failed": "Jarvis couldn't finish it"}
 
 
 def _now() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def outputs_from(o) -> list[str]:
+    """'everything' -> all four; 'ebook, show notes' or a list -> those; one name -> [it]."""
+    if isinstance(o, (list, tuple)):
+        items = list(o)
+    else:
+        raw = (o or "ebook").strip().lower()
+        if raw.replace(" ", "_") in EVERYTHING:
+            return list(ALL_OUTPUTS)
+        items = re.split(r"\s*(?:,|\+|\band\b)\s*", raw) if ("," in raw or "+" in raw or " and " in raw) else [raw]
+    out = []
+    for i in items:
+        if str(i).strip():
+            k = _output(str(i))
+            if k not in out:
+                out.append(k)
+    return out or ["ebook"]
 
 
 def _output(o: str | None, book_only: bool = False) -> str:
@@ -83,7 +105,76 @@ def load(name: str) -> tuple[Path, dict, dict]:
     pkg = json.loads((d / "package.json").read_text())
     st = d / "import.json"
     meta = json.loads(st.read_text()) if st.exists() else {"status": "imported", "output": "ebook"}
+    _migrate(meta)
     return d, pkg, meta
+
+
+def _migrate(meta: dict) -> None:
+    """Imports made before several outputs per import: one proposal/book -> the per-output maps."""
+    if "proposals" in meta:
+        return
+    out = meta.get("output") or "ebook"
+    meta["outputs"] = [out] + [k for k in DOCS if k in meta.get("drafts", {}) and k != out]
+    meta["proposals"] = {out: meta.pop("proposal")} if meta.get("proposal") and out in OUTPUTS else {}
+    meta.pop("proposal", None)
+    meta["books"] = {out: meta.pop("book")} if meta.get("book") and out in OUTPUTS else {}
+    meta.pop("book", None)
+    if meta.get("approved") and out in OUTPUTS:
+        meta["proposals"].get(out, {}).setdefault("approved", meta.pop("approved"))
+
+
+def part_state(meta: dict, out: str) -> str:
+    job = (meta.get("handoff") or {}).get(out) or {}
+    if out in OUTPUTS:
+        if out in meta.get("books", {}):
+            return "approved"
+        if out in meta.get("proposals", {}):
+            return "proposed"
+    else:
+        dr = meta.get("drafts", {}).get(out)
+        if dr:
+            return "approved" if dr.get("status") == "approved" else "draft"
+    if job.get("state") == "drafting":   # a server restart can leave this behind: ask the queue
+        try:
+            st = jobqueue.get(job.get("job", ""))["status"]
+        except Exception:
+            st = "failed"
+        return "drafting" if st in ("queued", "running") else "failed"
+    return "failed" if job.get("state") == "failed" else "todo"
+
+
+def parts(meta: dict) -> list[dict]:
+    """One row per wanted output: what it is and where it stands."""
+    rows = []
+    for out in meta.get("outputs") or [meta.get("output") or "ebook"]:
+        st = part_state(meta, out)
+        row = {"output": out, "label": ALL_OUTPUTS[out], "state": st, "text": PART_TEXT[st]}
+        if out in meta.get("books", {}):
+            row["book"] = meta["books"][out]
+        if st == "failed":
+            row["error"] = (meta.get("handoff") or {}).get(out, {}).get("error", "")
+        rows.append(row)
+    return rows
+
+
+def overall(meta: dict) -> str:
+    states = [r["state"] for r in parts(meta)]
+    if all(x == "approved" for x in states):
+        return "done"
+    if any(x in ("proposed", "draft") for x in states):
+        return "review"
+    if any(x != "todo" for x in states):
+        return "working"
+    return "imported"
+
+
+def status_line(meta: dict) -> str:
+    rows = parts(meta)
+    if len(rows) == 1 and rows[0]["output"] in OUTPUTS:
+        st = rows[0]["state"]
+        return STATUS_TEXT.get({"todo": "imported", "proposed": "proposed", "approved": "approved"}.get(st, ""),
+                               PART_TEXT[st])
+    return "; ".join(f"{r['label']}: {r['text']}" for r in rows)
 
 
 def _save_meta(d: Path, meta: dict) -> None:
@@ -114,12 +205,14 @@ def check_source(source: str) -> str:
     return str(src)
 
 
-def run_import(source: str, output: str | None = None, title: str | None = None,
-               language: str | None = None, via: str = "jarvis", progress=None) -> Path:
-    output = _output(output)
+def run_import(source: str, output=None, title: str | None = None,
+               language: str | None = None, via: str = "jarvis", progress=None, auto_draft: bool = False) -> Path:
+    outs = outputs_from(output)
     source = check_source(source)
     d = ingest.ingest(source, title, language, progress)
-    _save_meta(d, {"status": "imported", "output": output, "via": via, "created": _now()})
+    primary = next((o for o in outs if o in OUTPUTS), outs[0])
+    _save_meta(d, {"status": "imported", "output": primary, "outputs": outs, "proposals": {}, "books": {},
+                   "via": via, "created": _now(), "auto_draft": bool(auto_draft)})
     return d
 
 
@@ -134,8 +227,9 @@ def list_imports() -> list[dict]:
         out.append({"name": d.name, "title": pkg["title"], "kind": pkg["source"]["kind"],
                     "uri": pkg["source"]["uri"], "words": pkg["stats"]["words"],
                     "sections": pkg["stats"]["sections"], "images": pkg["stats"]["images"],
-                    "imported": pkg["imported"], "status": meta.get("status", "imported"),
-                    "output": meta.get("output", "ebook"), "book": meta.get("book"),
+                    "imported": pkg["imported"], "status": overall(meta), "status_text": status_line(meta),
+                    "output": meta.get("output", "ebook"), "outputs": meta.get("outputs"), "parts": parts(meta),
+                    "book": next(iter(meta.get("books", {}).values()), None), "books": meta.get("books", {}),
                     "drafts": {k: v.get("status") for k, v in meta.get("drafts", {}).items()},
                     "warnings": pkg.get("warnings", [])})
     return out
@@ -189,8 +283,8 @@ def read(name: str, sections=None, max_chars: int = 18_000) -> str:
     want = set(_sid_range(sections)) if sections else None
     head = [f"IMPORT: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})",
             f"{pkg['stats']['words']} words, {pkg['stats']['sections']} sections, "
-            f"{pkg['stats']['images']} images; status: {STATUS_TEXT.get(meta.get('status'), meta.get('status'))}; "
-            f"wanted output: {ALL_OUTPUTS.get(meta.get('output'), meta.get('output'))}"]
+            f"{pkg['stats']['images']} images",
+            "TO MAKE: " + "; ".join(f"{r['label']} ({r['output']}): {r['text']}" for r in parts(meta))]
     md = {k: v for k, v in pkg["metadata"].items() if k not in ("sha256", "description")}
     if md:
         head.append("metadata: " + ", ".join(f"{k}={v}" for k, v in md.items()))
@@ -215,8 +309,9 @@ def read(name: str, sections=None, max_chars: int = 18_000) -> str:
         out.append(chunk)
         used += len(chunk)
         last = s["id"]
-    if meta.get("proposal"):
-        out += ["", "CURRENT PROPOSAL:", proposal_view(meta["proposal"], pkg)]
+    for o, p in meta.get("proposals", {}).items():
+        if o not in meta.get("books", {}):
+            out += ["", f"CURRENT {ALL_OUTPUTS[o].upper()} PROPOSAL:", proposal_view(p, pkg)]
     return "\n".join(out)
 
 
@@ -225,12 +320,13 @@ def read(name: str, sections=None, max_chars: int = 18_000) -> str:
 def propose(name: str, title: str, outline, audience: str = "", promise: str = "",
             subtitle: str = "", output: str | None = None, author: str = "", notes: str = "") -> dict:
     d, pkg, meta = load(name)
-    if meta.get("status") == "approved":
-        raise PermissionError(f"This import already became the book '{meta.get('book')}'. "
-                              "Change that book with book_plan instead.")
-    if not output and meta.get("output") in DOCS:
-        output = "ebook"
-    output = _output(output or meta.get("output"), book_only=True)
+    if not output:   # the first wanted book output that isn't approved yet
+        wanted = [o for o in meta.get("outputs", []) if o in OUTPUTS]
+        output = next((o for o in wanted if o not in meta["books"]), wanted[0] if wanted else "ebook")
+    output = _output(output, book_only=True)
+    if output in meta["books"]:
+        raise PermissionError(f"The {ALL_OUTPUTS[output].lower()} from this import is already the book "
+                              f"'{meta['books'][output]}'. Change that book with book_plan instead.")
     if isinstance(outline, str):
         try:
             outline = json.loads(outline)
@@ -254,11 +350,17 @@ def propose(name: str, title: str, outline, audience: str = "", promise: str = "
     title = (title or "").strip()[:120]
     if not title:
         raise ValueError("Give the book a title.")
-    meta.update({"status": "proposed", "output": output, "proposal": {
+    clash = [o for o, t in meta["books"].items() if t.lower() == title.lower()] + \
+            [o for o, q in meta["proposals"].items() if o != output and q["title"].lower() == title.lower()]
+    if clash:
+        raise ValueError(f"'{title}' is already the {ALL_OUTPUTS[clash[0]].lower()}'s title: give this one its own.")
+    if output not in meta["outputs"]:
+        meta["outputs"].append(output)
+    meta["proposals"][output] = {
         "title": title, "subtitle": (subtitle or "").strip()[:200], "audience": (audience or "").strip()[:300],
         "promise": (promise or "").strip()[:1500], "author": (author or "").strip()[:120],
-        "notes": (notes or "").strip()[:2000], "outline": clean, "proposed": _now()}})
-    _save_meta(d, meta)
+        "notes": (notes or "").strip()[:2000], "outline": clean, "proposed": _now()}
+    meta["status"] = overall(meta)
     warn = []
     if missing:
         warn.append(f"ignored unknown source ids: {', '.join(sorted(missing, key=lambda x: int(x[1:]))[:10])}")
@@ -267,8 +369,9 @@ def propose(name: str, title: str, outline, audience: str = "", promise: str = "
                     f"{', '.join(map(str, unsourced))}")
     if not lo <= len(clean) <= hi:
         warn.append(f"a {OUTPUTS[output]['label'].lower()} usually has {lo}-{hi} chapters; this has {len(clean)}")
-    meta["proposal"]["warnings"] = warn
+    meta["proposals"][output]["warnings"] = warn
     _save_meta(d, meta)
+    meta["proposal"], meta["output_proposed"] = meta["proposals"][output], output   # for the caller's reply
     return meta
 
 
@@ -297,12 +400,11 @@ def _compact(ids: list[str]) -> str:
     return ", ".join(out)
 
 
-def set_outline_text(name: str, text: str) -> dict:
+def set_outline_text(name: str, text: str, output: str | None = None) -> dict:
     """Dashboard edit: one chapter per line, 'Title — summary [sources: s3-s5]'."""
     d, pkg, meta = load(name)
-    p = meta.get("proposal")
-    if not p:
-        raise ValueError("No proposal yet.")
+    output = _pick_proposal(meta, output)
+    p = meta["proposals"][output]
     items = []
     for line in text.splitlines():
         line = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()
@@ -314,21 +416,37 @@ def set_outline_text(name: str, text: str) -> dict:
         parts = re.split(r"\s+[—–-]\s+", line, maxsplit=1)
         items.append({"title": parts[0], "summary": parts[1] if len(parts) > 1 else "", "sources": src})
     return propose(name, p["title"], items, p.get("audience", ""), p.get("promise", ""),
-                   p.get("subtitle", ""), meta.get("output"), p.get("author", ""), p.get("notes", ""))
+                   p.get("subtitle", ""), output, p.get("author", ""), p.get("notes", ""))
+
+
+def _pick_proposal(meta: dict, output: str | None) -> str:
+    """Which waiting proposal is meant: the named one, or the only one waiting."""
+    waiting = [o for o in meta.get("proposals", {}) if o not in meta.get("books", {})]
+    if output:
+        output = _output(output, book_only=True)
+        if output in meta.get("books", {}):
+            raise ValueError(f"The {ALL_OUTPUTS[output].lower()} is already the book '{meta['books'][output]}'.")
+        if output not in meta.get("proposals", {}):
+            raise ValueError(f"No {ALL_OUTPUTS[output].lower()} outline yet: Jarvis has to propose one first.")
+        return output
+    if not waiting:
+        raise ValueError("Nothing to approve yet: Jarvis has to propose an outline first.")
+    if len(waiting) > 1:
+        raise ValueError("Both a book and a lead magnet outline are waiting: say which (output=ebook or lead_magnet).")
+    return waiting[0]
 
 
 def approve(name: str, title: str | None = None, author: str | None = None, brand_kit: str | None = None,
-            template: str | None = None) -> dict:
+            template: str | None = None, output: str | None = None) -> dict:
     """Turn the approved proposal into a book project (outline approved, chapters linked to sources).
     brand_kit: a kit name, "" for unbranded, None = the default kit if there is one. Lead magnets get
     the workbook template at letter size."""
     d, pkg, meta = load(name)
-    p = meta.get("proposal")
-    if not p:
-        raise ValueError("Nothing to approve yet: Jarvis has to propose an outline first.")
-    if meta.get("status") == "approved":
-        return books.load(meta["book"])
-    out = OUTPUTS[meta.get("output", "ebook")]
+    if output and _output(output, book_only=True) in meta.get("books", {}):
+        return books.load(meta["books"][_output(output)])
+    which = _pick_proposal(meta, output)
+    p = meta["proposals"][which]
+    out = OUTPUTS[which]
     title = (title or p["title"]).strip()
     brief = p.get("promise") or ""
     brief += (f"\n\nBuilt from: {pkg['title']} ({pkg['source']['kind']}: {pkg['source']['uri']})."
@@ -337,7 +455,7 @@ def approve(name: str, title: str | None = None, author: str | None = None, bran
     if brand_kit is None:
         kit = brand.load(None, required=False)
         brand_kit = kit["name"] if kit else ""
-    lead = meta.get("output") == "lead_magnet"
+    lead = which == "lead_magnet"
     if template is None and lead:
         template = "workbook"
     kit_author = (brand.load(brand_kit) if brand_kit else {}).get("author", "")
@@ -353,7 +471,7 @@ def approve(name: str, title: str | None = None, author: str | None = None, bran
         f"Reader: {p['audience']}" if p.get("audience") else "",
         f"Promise: {p['promise']}" if p.get("promise") else "",
         f"Output: {out['label']}" + (f" (lead magnet: short, practical, ends with one clear next step)"
-                                     if meta.get("output") == "lead_magnet" else ""),
+                                     if lead else ""),
         f"Source: {pkg['title']} — {pkg['source']['uri']}",
         p.get("notes", "")] if x)
     books.set_plan(b["title"], plan=plan, subtitle=p.get("subtitle") or None,
@@ -362,7 +480,9 @@ def approve(name: str, title: str | None = None, author: str | None = None, bran
     b = books.load(b["title"])
     b["source_package"] = str(src_dir)
     books.save(b)
-    meta.update({"status": "approved", "book": b["title"], "approved": _now()})
+    meta["books"][which] = b["title"]
+    p["approved"] = _now()
+    meta["status"] = overall(meta)
     _save_meta(d, meta)
     return b
 
@@ -434,7 +554,14 @@ def check_quotes(b: dict, text: str) -> list[str]:
 def _job(args: dict, progress) -> str:
     progress("reading the source (recordings and scanned PDFs take a while)", 0.1)
     d = run_import(args["source"], args.get("output"), args.get("title"), args.get("language"),
-                   args.get("via", "jarvis"), progress)
-    out = args.get("output") or "ebook"
-    nxt = "import_propose" if out in OUTPUTS else f"import_brief(name, output='{out}') and import_draft"
-    return ingest.summary(d) + f"\nNext: import_read('{d.name}'), then {nxt}."
+                   args.get("via", "jarvis"), progress, auto_draft=bool(args.get("auto_draft")))
+    _, _, meta = load(d.name)
+    if meta.get("auto_draft"):
+        from . import handoff
+        handoff.queue_all(d.name)
+        return ingest.summary(d) + "\nJarvis is drafting: " + ", ".join(ALL_OUTPUTS[o] for o in meta["outputs"]) \
+            + ". Each waits for approval on the Import tab."
+    outs = meta["outputs"]
+    steps = [("import_propose(output='%s')" % o) if o in OUTPUTS else f"import_brief/import_draft(output='{o}')"
+             for o in outs]
+    return ingest.summary(d) + f"\nNext: import_read('{d.name}'), then " + "; ".join(steps) + "."

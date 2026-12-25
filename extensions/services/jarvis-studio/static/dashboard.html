@@ -131,6 +131,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .br-colors label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted, #888); }
 .br-colors input[type=color] { width: 64px; height: 34px; padding: 2px; border-radius: 6px; }
 .br-logo { max-height: 40px; max-width: 180px; background: #fff; border-radius: 6px; padding: 4px 8px; vertical-align: middle; }
+.im-part { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.im-part:last-of-type { border-bottom: 0; }
+.chip.st-proposed, .chip.st-draft { background: #f2a54133; color: #f2a541; }
+.chip.st-approved { background: #3fb95033; color: #3fb950; }
+.chip.st-failed { background: #f8514933; color: #f85149; }
+.chip.st-drafting { background: #58a6ff33; color: #58a6ff; }
 .bk-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; background: var(--panel-2); }
 .bk-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .bk-head h2 { margin: 0; font-size: 1.15rem; }
@@ -768,10 +774,11 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
     </section>
     <section class="panel" id="importPanel" hidden>
       <div class="panel-b">
-        <p class="pane-intro">Turn a webpage, YouTube video, Google Doc or Slides, PDF (scanned ones too), Word file or recording into a book. Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
+        <p class="pane-intro">Turn a webpage, YouTube video, Google Doc or Slides, PDF (scanned ones too), Word file or recording into a book, a lead magnet, show notes and a marketing pack, or all four at once ("Everything"). Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
         <div class="row">
           <div class="field" style="flex:3 1 300px"><label class="f" for="imSource">Web, YouTube or Google Docs/Drive link, or a file path</label><input type="text" id="imSource" placeholder="https://docs.google.com/… or ~/Downloads/talk.pdf"></div>
-          <div class="field"><label class="f" for="imOutput">Make</label><select id="imOutput"></select></div>
+          <div class="field"><label class="f" for="imOutput">Make</label><select id="imOutput"></select>
+            <label class="check" title="Jarvis drafts each part in the background as soon as the import is in; you approve each one here."><input type="checkbox" id="imAuto" checked> Jarvis drafts them</label></div>
         </div>
         <div class="row">
           <div class="field" style="flex:2 1 240px"><label class="f" for="imTitle">Title (optional)</label><input type="text" id="imTitle" placeholder="from the source"></div>
@@ -1435,7 +1442,7 @@ async function loadImports() {
   if (!out.options.length) out.replaceChildren(...Object.entries(r.outputs).map(([k, v]) => el("option", { value: k, text: v })),
     ...Object.entries(r.later).map(([k, v]) => el("option", { value: k, text: v + " (later)", disabled: true })));
   const sel = $("#imSelect"), cur = im.name || (() => { try { return localStorage.getItem("jarvis-import"); } catch { return null; } })();
-  const st = { imported: "needs an outline", proposed: "waiting for you", approved: "book made" };
+  const st = { imported: "not started", working: "Jarvis drafting", review: "waiting for you", done: "all approved" };
   sel.replaceChildren(el("option", { value: "", text: "— pick an import —" }),
     ...r.imports.map(x => el("option", { value: x.name, text: `${x.title} · ${x.kind} · ${st[x.status] || x.status}` })));
   $("#imCount").textContent = r.imports.length ? `${r.imports.length} import${r.imports.length > 1 ? "s" : ""}` : "";
@@ -1443,11 +1450,17 @@ async function loadImports() {
   im.jobStatus = Object.fromEntries(r.jobs.map(j => [j.id, j.status]));
   let fresh = null;
   for (const j of r.jobs) if (prev[j.id] && prev[j.id] !== j.status) {
+    if (j.kind === "jarvis_draft") {
+      if (j.status === "done") toast(`Jarvis drafted: ${j.title}`);
+      if (j.status === "failed") toast(`Jarvis couldn't finish: ${j.title}`, true);
+      if (j.args?.name === im.name) loadImport();
+      continue;
+    }
     if (j.status === "done") { toast(`Imported: ${j.title}`); fresh = r.imports[0]?.name; }
     if (j.status === "failed") toast(`Import failed: ${j.title}`, true);
   }
   const pick = fresh || (cur && r.imports.some(x => x.name === cur) ? cur
-    : (r.imports.find(x => x.status === "proposed") || r.imports[0])?.name);
+    : (r.imports.find(x => x.status === "review") || r.imports[0])?.name);
   if (pick && r.imports.some(x => x.name === pick)) { sel.value = pick; if (im.name !== pick || fresh) { im.name = pick; loadImport(); } }
   $("#imJobs").replaceChildren(...(r.jobs.length ? r.jobs.map(renderQueueJob) : [el("div", { class: "empty", text: "Nothing importing." })]));
 }
@@ -1465,7 +1478,7 @@ $("#imGo").onclick = async () => {
       const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText);
       source = j.path;
     }
-    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value, language: $("#imLang").value });
+    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value, language: $("#imLang").value, auto_draft: $("#imAuto").checked });
     toast(r.message); $("#imSource").value = ""; $("#imFile").value = ""; $("#imTitle").value = "";
     loadImports();
   } catch (e) { toast(e.message, true); }
@@ -1489,20 +1502,32 @@ async function loadImport() {
   kids.push(el("div", { class: "hint" }, "Source: ", /^https?:/.test(r.source.uri)
     ? el("a", { href: r.source.uri, target: "_blank", rel: "noopener", text: r.source.uri }) : r.source.uri));
   for (const w of r.warnings) kids.push(el("div", { class: "bk-gate", text: "⚠ " + w }));
-  const bookOut = r.output in { ebook: 1, lead_magnet: 1 } ? r.output : "ebook";
-  kids.push(el("h3", { class: "sub-h", text: "Book" }));
-  if (r.status === "imported") {
-    const ask = `Propose a ${{ ebook: "ebook", lead_magnet: "lead magnet" }[bookOut]} from the import "${r.name}"`;
-    const outSel = el("select", { onchange: e => importAction({ action: "output", output: e.target.value }) },
-      el("option", { value: "ebook", text: "Ebook" }), el("option", { value: "lead_magnet", text: "Lead magnet" }));
-    outSel.value = bookOut;
-    kids.push(el("div", { class: "bk-gate" }, el("b", { text: "Next: " }), `ask Jarvis in chat: "${ask}". `, copyBtn(ask),
-      el("span", { class: "hint", text: "  Make: " }), outSel));
-  } else if (r.status === "proposed") {
-    const p = r.proposal;
+  // ---- what this import makes, and where each part stands
+  const chip = { todo: "not started", drafting: "Jarvis drafting…", proposed: "waiting for you", draft: "waiting for you", approved: "approved", failed: "Jarvis couldn't finish" };
+  const have = new Set(r.parts.map(x => x.output));
+  const rowsP = r.parts.map(x => el("div", { class: "im-part" },
+    el("b", { text: x.label }), el("span", { class: "chip st-" + x.state, text: chip[x.state] || x.state }),
+    x.book ? el("span", { class: "hint", text: "book: " + x.book }) : null,
+    x.error ? el("span", { class: "hint", text: "⚠ " + x.error }) : null,
+    x.state === "todo" || x.state === "failed" ? el("button", { class: "btn sm", type: "button", text: x.state === "failed" ? "Try again" : "Ask Jarvis",
+      onclick: () => importAction({ action: "draft", output: x.output }) }) : null,
+    x.state === "proposed" || x.state === "draft" ? el("button", { class: "btn sm ghost", type: "button", text: "Draft again",
+      onclick: () => { if (confirm(`Have Jarvis draft the ${x.label.toLowerCase()} again? The waiting one is replaced.`)) importAction({ action: "draft", output: x.output }); } }) : null));
+  const left = r.parts.filter(x => x.state === "todo" || x.state === "failed").length;
+  const addable = Object.entries(r.all_outputs).filter(([k]) => !have.has(k));
+  kids.push(el("h3", { class: "sub-h", text: "What it makes" }), el("div", { class: "bk-card" }, ...rowsP,
+    el("div", { class: "actions" },
+      left > 1 ? el("button", { class: "btn sm primary", type: "button", text: `Ask Jarvis to draft all ${left}`, onclick: () => importAction({ action: "draft_all" }) }) : null,
+      ...addable.map(([k, v]) => el("button", { class: "btn sm ghost", type: "button", text: "+ " + v, title: `Have Jarvis draft a ${v.toLowerCase()} from this too`,
+        onclick: () => importAction({ action: "draft", output: k }) })),
+      el("span", { class: "hint", text: "Jarvis drafts in the background, a few minutes each. Nothing is used until you approve it." }))));
+  // ---- book outlines waiting, and books made
+  for (const [out, pv] of Object.entries(r.proposals || {})) {
+    const p = pv.proposal;
     const title = el("input", { type: "text" }); title.value = p.title;
-    const outline = el("textarea", { style: "min-height:180px" }); outline.value = r.outline_text;
-    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Jarvis proposed a ${outLabel}. ` }),
+    const outline = el("textarea", { style: "min-height:180px" }); outline.value = pv.outline_text;
+    kids.push(el("h3", { class: "sub-h", text: pv.label }));
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Jarvis proposed the ${pv.label.toLowerCase()} outline. ` }),
       "Check it, change anything, then approve. Nothing is written until you do."));
     const info = [p.subtitle && ["Subtitle", p.subtitle], p.audience && ["Reader", p.audience], p.promise && ["Promise", p.promise], p.notes && ["Notes", p.notes]].filter(Boolean);
     kids.push(el("div", { class: "bk-card" },
@@ -1511,22 +1536,22 @@ async function loadImport() {
       el("div", { class: "field" }, el("label", { class: "f", text: "Outline (one chapter per line: title — summary [sources: s3-s9])" }), outline),
       ...(p.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })),
       el("div", { class: "actions" },
-        el("button", { class: "btn sm", type: "button", text: "Save outline", onclick: () => importAction({ action: "outline", outline: outline.value }) }),
-        el("button", { class: "btn sm primary", type: "button", text: "Approve and make the book", onclick: async () => {
-          if (outline.value.trim() !== r.outline_text.trim()) await importAction({ action: "outline", outline: outline.value });
-          const res = await importAction({ action: "approve", title: title.value });
+        el("button", { class: "btn sm", type: "button", text: "Save outline", onclick: () => importAction({ action: "outline", output: out, outline: outline.value }) }),
+        el("button", { class: "btn sm primary", type: "button", text: `Approve and make the ${pv.label.toLowerCase()}`, onclick: async () => {
+          if (outline.value.trim() !== pv.outline_text.trim()) await importAction({ action: "outline", output: out, outline: outline.value });
+          const res = await importAction({ action: "approve", output: out, title: title.value });
           if (res?.book) { bk.title = res.book; try { localStorage.setItem("jarvis-book", res.book); } catch {} }
         } }))));
-  } else if (r.status === "approved") {
-    const ask = `Write the next chapter of '${r.book}'`;
-    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Book created: ${r.book}. ` }), `Ask Jarvis: "${ask}". `, copyBtn(ask), " ",
+  }
+  for (const [out, book] of Object.entries(r.books || {})) {
+    const ask = `Write the next chapter of '${book}'`;
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `${r.all_outputs[out]} created: ${book}. ` }), `Ask Jarvis: "${ask}". `, copyBtn(ask), " ",
       el("button", { class: "btn sm", type: "button", text: "Open in Book studio", onclick: () => {
-        bk.title = r.book; try { localStorage.setItem("jarvis-book", r.book); } catch {} setMode("book"); } })));
+        bk.title = book; try { localStorage.setItem("jarvis-book", book); } catch {} setMode("book"); } })));
   }
   for (const [key, dr] of Object.entries(r.drafts || {})) {
+    if (!dr.status) continue;   // not drafted yet: see "What it makes"
     kids.push(el("h3", { class: "sub-h", text: dr.label }));
-    const askWrite = `Write ${key === "show_notes" ? "show notes" : "a marketing pack"} for the import "${r.name}"`;
-    if (!dr.status) { kids.push(el("div", { class: "hint" }, `Ask Jarvis: "${askWrite}". `, copyBtn(askWrite))); continue; }
     const when = dr.saved ? new Date(dr.saved).toLocaleString() : "";
     const head = dr.status === "approved"
       ? el("div", { class: "hint" }, el("b", { text: "Approved. " }), `Saved ${when}. Ready to use.`)

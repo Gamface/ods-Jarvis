@@ -673,9 +673,10 @@ MAX_IMPORT_UPLOAD = 500 * 1024 * 1024
 
 
 async def api_imports(request):
-    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] in ("import", "clips")]
+    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] in ("import", "clips", "jarvis_draft")]
+    outs = {"everything": "Everything: ebook, lead magnet, show notes, marketing pack", **importer.ALL_OUTPUTS}
     return ok(imports=importer.list_imports(), jobs=jobs[:10], folder=str(importer.ingest.IMPORTS_OUT),
-              outputs=importer.ALL_OUTPUTS, later={})
+              outputs=outs, later={})
 
 
 async def api_import(request):
@@ -684,10 +685,13 @@ async def api_import(request):
              "words": len(s["text"].split()), "text": s["text"]} for s in pkg["sections"]]
     root = importer.ingest.IMPORTS_OUT.resolve()
     imgs = ["imports/" + str((d / i["file"]).resolve().relative_to(root)) for i in pkg.get("images", [])[:24]]
-    p = meta.get("proposal")
-    outline_text = "\n".join(f"{i}. {o['title']}" + (f" — {o['summary']}" if o["summary"] else "")
-                             + f" [sources: {importer._compact(o['sources'])}]"
-                             for i, o in enumerate(p["outline"], 1)) if p else ""
+    proposals = {}
+    for o, p in meta.get("proposals", {}).items():
+        if o in meta.get("books", {}):
+            continue
+        proposals[o] = {"label": importer.ALL_OUTPUTS[o], "proposal": p, "outline_text": "\n".join(
+            f"{i}. {x['title']}" + (f" — {x['summary']}" if x["summary"] else "")
+            + f" [sources: {importer._compact(x['sources'])}]" for i, x in enumerate(p["outline"], 1))}
     drafts = {}
     for k, label in importer.DOCS.items():
         dr = dict(meta.get("drafts", {}).get(k) or {})
@@ -705,24 +709,26 @@ async def api_import(request):
         drafts[k] = {"label": label, **dr}
     return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"], drafts=drafts,
               stats=pkg["stats"], warnings=pkg.get("warnings", []), sections=secs, images=imgs,
-              status=meta.get("status", "imported"), status_text=importer.STATUS_TEXT.get(meta.get("status"), ""),
-              output=meta.get("output", "ebook"), proposal=p, outline_text=outline_text, book=meta.get("book"),
-              folder=str(d))
+              status=importer.overall(meta), status_text=importer.status_line(meta), parts=importer.parts(meta),
+              output=meta.get("output", "ebook"), proposals=proposals, books=meta.get("books", {}),
+              all_outputs=importer.ALL_OUTPUTS, folder=str(d))
 
 
 async def api_import_add(request):
     data = await body(request)
     src = importer.check_source(str(data.get("source", "")))
-    output = importer._output(data.get("output"))
+    outs = importer.outputs_from(data.get("output"))
+    auto = bool(data["auto_draft"]) if "auto_draft" in data else len(outs) > 1
     title = (data.get("title") or "").strip() or None
     language = (data.get("language") or "").strip()[:20] or None
     if language and not re.fullmatch(r"[A-Za-z_+, -]+", language):
         raise ValueError("Language: a code like en, fr or eng+fra")
     job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
-                       {"source": src, "output": output, "title": title, "language": language,
-                        "via": "dashboard"}, via="dashboard")
-    audit("import_add", source=src, output=output)
-    return ok(message="Importing… " + jobqueue.summary(job).split("\n")[0], job=job["id"])
+                       {"source": src, "output": outs, "title": title, "language": language,
+                        "via": "dashboard", "auto_draft": auto}, via="dashboard")
+    audit("import_add", source=src, output=",".join(outs), auto_draft=auto)
+    return ok(message="Importing… " + jobqueue.summary(job).split("\n")[0]
+              + (" Jarvis drafts each part when it's in." if auto else ""), job=job["id"])
 
 
 async def api_import_upload(request):
@@ -755,8 +761,8 @@ async def api_import_action(request):
     data = await body(request)
     name, action = data.get("name", ""), data.get("action")
     if action == "approve":
-        b = importer.approve(name, (data.get("title") or "").strip() or None)
-        audit("import_approve", name=name, book=b["title"])
+        b = importer.approve(name, (data.get("title") or "").strip() or None, output=data.get("output") or None)
+        audit("import_approve", name=name, book=b["title"], output=data.get("output"))
         return ok(message=f"Approved: the book '{b['title']}' is ready for Jarvis to write.", book=b["title"])
     if action == "cut_clips":
         from studio import clipcut  # noqa: F401  (registers the job kind)
@@ -776,15 +782,20 @@ async def api_import_action(request):
         audit("import_approve_draft", name=name, output=out)
         return ok(message=f"{importer.DOCS[out]} approved: ready to use.")
     if action == "outline":
-        importer.set_outline_text(name, data.get("outline", ""))
+        importer.set_outline_text(name, data.get("outline", ""), data.get("output") or None)
         return ok(message="Outline saved.")
-    if action == "output":
-        d, pkg, meta = importer.load(name)
-        if meta.get("status") == "approved":
-            raise ValueError("Already approved; the book exists.")
-        meta["output"] = importer._output(data.get("output"), book_only=True)
-        importer._save_meta(d, meta)
-        return ok(message=f"Output set to {importer.OUTPUTS[meta['output']]['label']}.")
+    if action in ("draft", "draft_all"):
+        from studio import handoff
+        if action == "draft":
+            job = handoff.queue(name, data.get("output", ""), via="dashboard")
+            jobs = [job]
+        else:
+            jobs = handoff.queue_all(name, via="dashboard")
+        audit("import_" + action, name=name, output=data.get("output"))
+        if not jobs:
+            return ok(message="Nothing left to draft.")
+        return ok(message="Jarvis will draft: " + ", ".join(j["title"].split(":")[0] for j in jobs)
+                  + ". A few minutes each; they show up here when done.")
     raise ValueError("unknown action")
 
 
