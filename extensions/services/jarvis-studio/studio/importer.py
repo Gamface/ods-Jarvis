@@ -97,6 +97,8 @@ def check_source(source: str) -> str:
     """URLs pass; files must be in the operator's own folders (container paths are mapped)."""
     source = (source or "").strip()
     if re.match(r"https?://", source):
+        if problem := ingest.google_problem(source):
+            raise ValueError(problem)
         return source
     if not source:
         raise ValueError("Give a web link, or the path of a PDF, Word file or recording.")

@@ -1,6 +1,7 @@
 """Import spike: turn a source into one clean intermediate package.
 
-Sources: a webpage URL, a YouTube URL, a PDF, a Word file (.docx), or an audio/video file.
+Sources: a webpage URL, a YouTube URL, a Google Docs / Slides / Drive link, a PDF, a Word file
+(.docx), or an audio/video file.
 Every source becomes the same package, so later steps (outline, book project) never care
 where the material came from:
 
@@ -74,7 +75,8 @@ def _good_title(t: str | None, fallback: str) -> str:
     """Metadata titles are often file names ("Report.html", "Microsoft Word - x.docx")."""
     t = re.sub(r"^(microsoft (word|powerpoint) - )", "", (t or "").strip(), flags=re.I)
     t = re.sub(r"\.(html?|docx?|pdf|pptx?|txt|indd)$", "", t, flags=re.I).strip()
-    if not t or t.lower() in {"untitled", "title", "document"} or re.fullmatch(r"[\w-]+\d{3,}", t):
+    if not t or t.lower() in {"untitled", "title", "document", "word document",
+                              "untitled document"} or re.fullmatch(r"[\w-]+\d{3,}", t):
         return fallback
     return t
 
@@ -484,6 +486,25 @@ def _docx(path: Path, pkg: Package) -> None:
             pkg.add("\n\n".join(buf), {"paragraphs": f"{start}-{end}"})
         buf, start = [], end + 1
 
+    def styled(p) -> bool:
+        return p.style is not None and bool(re.match(r"(heading|title)", (p.style.name or "").lower()))
+
+    # Plain documents (no heading styles, common in Google Docs): a short line that is all
+    # bold, or numbered like "3. Apostles are called", counts as a heading.
+    plain = not any(styled(p) for p in d.paragraphs)
+
+    def plain_heading(p, text: str) -> bool:
+        if len(text) > 100 or len(text.split()) > 14 or text.endswith((".", ",", ";", ":", "?", "!")) \
+                or text.startswith(("“", '"', "•", "-")):
+            return False
+        if re.search(r"(\b(and|or|but|the|a|an|of|to|in|with|for)|[,…])$", text, flags=re.I) \
+                or not text[0].isupper() and not text[0].isdigit() or re.search(r"\d:\d", text) \
+                or not re.search(r"[A-Za-z]{3}", text):
+            return False                       # a cut-off sentence or a verse reference
+        runs = [r for r in p.runs if r.text.strip()]
+        return (bool(runs) and all(r.bold for r in runs) and len(text.split()) <= 12) \
+            or (bool(re.match(r"\d{1,2}[.)]\s+[A-Z]", text)) and len(text.split()) <= 9)
+
     for i, p in enumerate(d.paragraphs, 1):
         style = (p.style.name or "").lower() if p.style is not None else ""
         text = p.text.strip()
@@ -495,6 +516,8 @@ def _docx(path: Path, pkg: Package) -> None:
         if not text:
             continue
         m = re.match(r"(heading|title)\s*(\d*)", style)
+        if not m and plain and plain_heading(p, text):
+            m = re.match(r"(heading)\s*(\d*)", "heading 1")
         if m:
             flush(i - 1)
             level = 0 if m.group(1) == "title" else int(m.group(2) or 1)
@@ -722,6 +745,136 @@ def _web(url: str, pkg: Package) -> None:
             continue
 
 
+# ---------------------------------------------------------------- Google Docs / Drive
+
+RCLONE = shutil.which("rclone") or str(Path.home() / ".local/bin/rclone")
+GDRIVE_REMOTE = os.environ.get("JARVIS_GDRIVE_REMOTE", "gdrive:")
+GOOGLE_MAX_BYTES = 2 * 1024 ** 3
+_GOOGLE_ID = r"([A-Za-z0-9_-]{20,})"
+
+
+def _google_link(url: str) -> tuple[str, str] | None:
+    """('document'|'presentation'|'spreadsheets'|'file'|'published'|'folder', id) for a Google
+    Docs / Slides / Sheets / Drive link, else None."""
+    u = urlparse(url)
+    host = (u.hostname or "").lower()
+    if host not in {"docs.google.com", "drive.google.com", "drive.usercontent.google.com"}:
+        return None
+    m = re.search(r"/(document|presentation|spreadsheets)/(?:u/\d+/)?d/(e/)?" + _GOOGLE_ID, u.path)
+    if m:
+        return ("published" if m.group(2) else m.group(1)), m.group(3)
+    m = re.search(r"/file/(?:u/\d+/)?d/" + _GOOGLE_ID, u.path)
+    if m:
+        return "file", m.group(1)
+    m = re.search(r"/folders/" + _GOOGLE_ID, u.path)
+    if m:
+        return "folder", m.group(1)
+    q = parse_qs(u.query).get("id")
+    if q and re.fullmatch(_GOOGLE_ID, q[0]):
+        return "file", q[0]
+    return None
+
+
+def _is_google(url: str) -> bool:
+    return _google_link(url) is not None
+
+
+def _fetch_rclone(fid: str, dest: Path) -> Path | None:
+    """Copy a Drive file the operator can open (own or shared) by ID; Google formats are
+    exported (Docs as .docx, Slides as .pdf). None if rclone can't reach it."""
+    if not Path(RCLONE).exists() and not shutil.which(RCLONE):
+        return None
+    try:
+        r = subprocess.run([RCLONE, "backend", "copyid", GDRIVE_REMOTE, fid, f"{dest}/",
+                            "--drive-export-formats", "docx,pdf", "--max-size", str(GOOGLE_MAX_BYTES)],
+                           capture_output=True, text=True, timeout=1800)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    files = [f for f in dest.iterdir() if f.is_file()]
+    if r.returncode or not files:
+        return None
+    return files[0]
+
+
+def _fetch_public(kind: str, fid: str, dest: Path) -> Path | None:
+    """Download a file shared as 'Anyone with the link'. None if Google wants a sign-in."""
+    import httpx
+    url = {"document": f"https://docs.google.com/document/d/{fid}/export?format=docx",
+           "presentation": f"https://docs.google.com/presentation/d/{fid}/export/pdf"}.get(
+        kind, f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t")
+    try:
+        with httpx.stream("GET", url, timeout=120, follow_redirects=True,
+                          headers={"User-Agent": UA}) as r:
+            ctype = r.headers.get("content-type", "")
+            if r.status_code != 200 or "text/html" in ctype or "accounts.google.com" in str(r.url):
+                return None
+            cd = r.headers.get("content-disposition", "")
+            m = re.search(r"filename\*=UTF-8''([^;]+)", cd) or re.search(r'filename="([^"]+)"', cd)
+            from urllib.parse import unquote
+            name = unquote(m.group(1)) if m else fid + (".docx" if kind == "document" else ".pdf")
+            out = dest / (Path(name).name or "download")
+            size = 0
+            with out.open("wb") as f:
+                for chunk in r.iter_bytes(1 << 20):
+                    size += len(chunk)
+                    if size > GOOGLE_MAX_BYTES:
+                        raise ValueError("That Google Drive file is over 2 GB")
+                    f.write(chunk)
+    except httpx.HTTPError:
+        return None
+    return out
+
+
+def google_problem(url: str) -> str | None:
+    """Why a Google link can't be imported (checked before queueing), or None."""
+    g = _google_link(url)
+    if g and g[0] == "folder":
+        return "That's a Drive folder: link one Doc or file inside it"
+    if g and g[0] == "spreadsheets":
+        return "Google Sheets aren't book material; link a Doc, Slides or a file"
+    return None
+
+
+def _google(url: str, pkg: Package, language: str | None = None, progress=None) -> None:
+    if problem := google_problem(url):
+        raise ValueError(problem)
+    kind, fid = _google_link(url)
+    if kind == "published":
+        pkg.kind = "webpage"                  # "Publish to web" page: plain HTML
+        _web(url, pkg)
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="jarvis-gdoc-"))
+    try:
+        if progress:
+            progress("fetching from Google Drive", 0.05)
+        f, via = _fetch_rclone(fid, tmp), "your Google Drive"
+        if f is None:
+            f, via = _fetch_public(kind, fid, tmp), "public link"
+        if f is None:
+            raise PermissionError(
+                "Can't open that Google file: it isn't in your Google Drive or shared with your "
+                "Google account, and it isn't shared as 'Anyone with the link'.")
+        ext = f.suffix.lower()
+        pkg.kind = {"document": "google-doc", "presentation": "google-slides"}.get(kind, "google-drive")
+        pkg.meta.update({"url": url, "drive_id": fid, "fetched_via": via, "file": f.name,
+                         "sha256": hashlib.sha256(f.read_bytes()).hexdigest()})
+        if ext == ".docx":
+            _docx(f, pkg)
+        elif ext == ".pdf":
+            _pdf(f, pkg, language, progress)
+        elif ext in MEDIA_EXT:
+            _media(f, pkg, language)
+        elif ext in {".xlsx", ".xls", ".csv", ".ods"}:
+            raise ValueError("That's a spreadsheet; link a Doc, Slides or a file")
+        else:
+            raise ValueError(f"Can't import {ext or 'that kind of'} files from Drive yet "
+                             "(Docs, Slides, PDF, DOCX, audio/video)")
+        if not pkg.title or pkg.title == f.stem.replace("_", " "):
+            pkg.title = f.stem              # the Drive file name
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---------------------------------------------------------------- entry point
 
 def ingest(source: str, title: str | None = None, language: str | None = None,
@@ -729,7 +882,10 @@ def ingest(source: str, title: str | None = None, language: str | None = None,
     """Import one source; returns the package folder."""
     source = source.strip()
     if re.match(r"https?://", source):
-        if _is_youtube(source):
+        if _is_google(source):
+            pkg = Package("google", source)
+            _google(source, pkg, language, progress)
+        elif _is_youtube(source):
             pkg = Package("youtube", source)
             _youtube(source, pkg, language)
         else:

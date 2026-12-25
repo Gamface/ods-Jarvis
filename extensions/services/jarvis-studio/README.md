@@ -139,7 +139,16 @@ link, PDF, DOCX or audio/video file into one package in `~/Documents/Jarvis/impo
 `package.json` (title, source, metadata, sections with a `ref` back into the source: page,
 paragraph, table, URL block or timestamp), `text.md` (each passage tagged `[src:sN]`) and
 `images/`. YouTube uses the uploader's captions, then the original auto track, then Whisper.
-Not yet: Google Docs links, pages that need JavaScript, Word tables in place.
+Not yet: pages that need JavaScript, Word tables in place.
+
+**Google Docs, Slides and Drive links.** A `docs.google.com/document|presentation/d/<id>` or
+`drive.google.com/file/d/<id>` (or `?id=`) link is fetched with rclone from the `gdrive:` remote
+(`JARVIS_GDRIVE_REMOTE`), so the operator's own and shared files work; Docs export as .docx, Slides
+as .pdf, Drive files download as they are (PDF, DOCX, audio/video, up to 2 GB). If rclone can't
+reach it, the public export URL is tried ('Anyone with the link'). Published-to-web pages
+(`/d/e/…/pub`) import as webpages. Folders and Sheets are refused. `metadata` records the link,
+Drive id, file name and `fetched_via`. Word and Google documents with no heading styles get
+headings from short all-bold or numbered lines ("3. Apostles are called").
 
 **Scanned PDFs (OCR).** A page with almost no text layer that is mostly an image is read with
 Tesseract (`apt install tesseract-ocr`, plus `tesseract-ocr-<lang>` for other languages; `--language
