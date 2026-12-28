@@ -11,6 +11,7 @@ sync, so we know which side changed:
   - deleted on one side, unchanged  -> moved into .vault-trash/ on the other side (never erased)
   - new on one side                 -> copied
 Folders are created on both sides but never removed. Nothing here deletes data outright.
+A file or folder that can't be copied is logged and tried again next time; the rest still syncs.
 """
 
 import json
@@ -33,6 +34,8 @@ INTERVAL = int(os.environ.get("VAULT_INTERVAL", "30"))
 MAX_BYTES = 50 * 1024 * 1024
 TRASH = ".vault-trash"
 SKIP_NAMES = {".DS_Store", "Thumbs.db", "desktop.ini", ".sync-part"}
+SKIP_DIRS = {"node_modules", "__pycache__", ".venv"}   # downloaded or generated code, thousands of files
+MAX_ERRORS_IN_A_ROW = 5                                 # then check that the NAS is still there
 SKIP_SUFFIXES = (".part", ".sync-part", ".tmp", ".swp", "~")
 
 log = logging.getLogger("vault-sync")
@@ -43,7 +46,7 @@ SMB_KW = {"require_signing": False, "encrypt": False}
 def skip(rel: str) -> bool:
     parts = rel.split("/")
     name = parts[-1]
-    return (parts[0] == TRASH or name in SKIP_NAMES or name.startswith("~$") or name.startswith(".~")
+    return (parts[0] == TRASH or not SKIP_DIRS.isdisjoint(parts) or name in SKIP_NAMES or name.startswith("~$") or name.startswith(".~")
             or name.endswith(SKIP_SUFFIXES) or (parts[0] == ".obsidian" and name.startswith("workspace")))
 
 
@@ -55,9 +58,13 @@ def sig(mtime: float, size: int) -> list:
     return [int(round(mtime)), int(size)]
 
 
-def list_local() -> tuple[dict, set]:
-    files, dirs = {}, set()
-    for root, dnames, fnames in os.walk(LOCAL):
+def list_local() -> tuple[dict, set, set]:
+    """files, folders, and files to leave alone (too big or unreadable: not the same as deleted)."""
+    files, dirs, held = {}, set(), set()
+    def unreadable(e):
+        raise e                                # a folder we can't list must not look like deleted files
+
+    for root, dnames, fnames in os.walk(LOCAL, onerror=unreadable):
         rel_root = os.path.relpath(root, LOCAL).replace(os.sep, "/")
         rel_root = "" if rel_root == "." else rel_root
         dnames[:] = [d for d in dnames if not skip(posixpath.join(rel_root, d) if rel_root else d)]
@@ -67,14 +74,22 @@ def list_local() -> tuple[dict, set]:
             rel = posixpath.join(rel_root, f) if rel_root else f
             if skip(rel):
                 continue
-            st = os.stat(os.path.join(root, f))
+            path = os.path.join(root, f)
+            try:
+                st = os.stat(path)
+            except OSError:
+                if os.path.lexists(path):      # broken link or no permission; otherwise it was just deleted
+                    held.add(rel)
+                continue
             if st.st_size <= MAX_BYTES:
                 files[rel] = sig(st.st_mtime, st.st_size)
-    return files, dirs
+            else:
+                held.add(rel)
+    return files, dirs, held
 
 
-def list_remote() -> tuple[dict, set]:
-    files, dirs = {}, set()
+def list_remote() -> tuple[dict, set, set]:
+    files, dirs, held = {}, set(), set()
     todo = [""]
     while todo:
         rel_root = todo.pop()
@@ -89,7 +104,9 @@ def list_remote() -> tuple[dict, set]:
                 st = e.stat()
                 if st.st_size <= MAX_BYTES:
                     files[rel] = sig(st.st_mtime, st.st_size)
-    return files, dirs
+                else:
+                    held.add(rel)
+    return files, dirs, held
 
 
 def ensure_remote_dir(rel: str):
@@ -164,51 +181,77 @@ def save_state(state: dict):
     os.replace(tmp, STATE)
 
 
+def sync_file(rel: str, L, R, S, state: dict):
+    """Bring one file in line and record it in state. On an error state still says what it said before."""
+    if L and R:
+        if L == R or (S and L == S["l"] and R == S["r"]):
+            state[rel] = {"l": L, "r": R}
+            return
+        l_changed = not S or L != S["l"]
+        r_changed = not S or R != S["r"]
+        if S and l_changed and not r_changed:
+            state[rel] = {"l": L, "r": upload(rel)}
+            log.info("up   %s", rel)
+        elif S and r_changed and not l_changed:
+            state[rel] = {"l": download(rel), "r": R}
+            log.info("down %s", rel)
+        elif not S and L[1] == R[1] and abs(L[0] - R[0]) <= 2:
+            state[rel] = {"l": L, "r": R}
+        else:  # both changed (or first sight and different): NAS wins, keep Jarvis's copy beside it
+            c = conflict_name(rel)
+            os.replace(LOCAL / rel, LOCAL / c)
+            state.pop(rel, None)               # if the download fails, the NAS file counts as new, not as deleted here
+            cr = upload(c)
+            state[c] = {"l": list_one_local(c), "r": cr}
+            state[rel] = {"l": download(rel), "r": R}
+            log.warning("conflict %s: NAS version kept, Jarvis's saved as %s", rel, c)
+    elif L:
+        if S and L == S["l"]:
+            trash_local(rel)
+            state.pop(rel, None)
+        else:
+            state[rel] = {"l": L, "r": upload(rel)}
+            log.info("up   %s (new)", rel)
+    elif R:
+        if S and R == S["r"]:
+            trash_remote(rel)
+            state.pop(rel, None)
+        else:
+            state[rel] = {"l": download(rel), "r": R}
+            log.info("down %s (new)", rel)
+    else:
+        state.pop(rel, None)
+
+
 def sync_once(state: dict) -> dict:
+    """One pass. Updates state as it goes and returns {path: error} for what couldn't be synced."""
     LOCAL.mkdir(parents=True, exist_ok=True)
-    lf, ld = list_local()
-    rf, rd = list_remote()
+    lf, ld, lheld = list_local()
+    rf, rd, rheld = list_remote()
+    held, errors, row = lheld | rheld, {}, 0
+
+    def attempt(rel, fn, *args):
+        nonlocal row
+        try:
+            fn(*args)
+            row = 0
+        except (SMBException, OSError, ValueError) as e:
+            errors[rel] = str(e)
+            row += 1
+            if row >= MAX_ERRORS_IN_A_ROW:
+                smbclient.stat(REMOTE, **SMB_KW)   # raises, and ends this pass, when the NAS is gone
+                row = 0
+
     for d in sorted(rd - ld):
-        (LOCAL / d).mkdir(parents=True, exist_ok=True)
+        attempt(d, lambda p: p.mkdir(parents=True, exist_ok=True), LOCAL / d)
     for d in sorted(ld - rd):
-        ensure_remote_dir(d)
-    new = {}
-    for rel in sorted(set(lf) | set(rf) | set(state)):
-        L, R, S = lf.get(rel), rf.get(rel), state.get(rel)
-        if L and R:
-            if L == R or (S and L == S["l"] and R == S["r"]):
-                new[rel] = {"l": L, "r": R}
-                continue
-            l_changed = not S or L != S["l"]
-            r_changed = not S or R != S["r"]
-            if S and l_changed and not r_changed:
-                new[rel] = {"l": L, "r": upload(rel)}
-                log.info("up   %s", rel)
-            elif S and r_changed and not l_changed:
-                new[rel] = {"l": download(rel), "r": R}
-                log.info("down %s", rel)
-            elif not S and L[1] == R[1] and abs(L[0] - R[0]) <= 2:
-                new[rel] = {"l": L, "r": R}
-            else:  # both changed (or first sight and different): NAS wins, keep Jarvis's copy beside it
-                c = conflict_name(rel)
-                os.replace(LOCAL / rel, LOCAL / c)
-                cr = upload(c)
-                new[c] = {"l": list_one_local(c), "r": cr}
-                new[rel] = {"l": download(rel), "r": R}
-                log.warning("conflict %s: NAS version kept, Jarvis's saved as %s", rel, c)
-        elif L and not R:
-            if S and L == S["l"]:
-                trash_local(rel)
-            else:
-                new[rel] = {"l": L, "r": upload(rel)}
-                log.info("up   %s (new)", rel)
-        elif R and not L:
-            if S and R == S["r"]:
-                trash_remote(rel)
-            else:
-                new[rel] = {"l": download(rel), "r": R}
-                log.info("down %s (new)", rel)
-    return new
+        attempt(d, ensure_remote_dir, d)
+    for rel in sorted((set(lf) | set(rf) | set(state)) - held):
+        if skip(rel):
+            state.pop(rel, None)               # skipped since a later version: leave both copies where they are
+            continue
+        attempt(rel, sync_file, rel, lf.get(rel), rf.get(rel), state.get(rel), state)
+    return errors
 
 
 def list_one_local(rel: str) -> list:
@@ -228,18 +271,25 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     state = load_state()
     log.info("syncing %s <-> %s every %ss", REMOTE, LOCAL, INTERVAL)
-    down_since = None
+    down_since, last_error, known = None, "", {}
     while not stop["now"]:
         try:
-            state = sync_once(state)
-            save_state(state)
+            try:
+                errors = sync_once(state)
+            finally:
+                save_state(state)              # keep what did get done, even if the pass was cut short
+            for rel, why in errors.items():
+                if known.get(rel) != why:
+                    log.warning("could not sync %s (%s); the rest goes on, will retry", rel, why)
+            known = errors
             if down_since:
                 log.info("NAS reachable again")
-                down_since = None
+                down_since, last_error = None, ""
         except (SMBException, OSError, ValueError) as e:
-            if not down_since:
+            if str(e) != last_error:           # say so again when the reason changes
                 log.warning("sync failed (%s); will keep retrying", e)
-                down_since = time.time()
+                last_error = str(e)
+            down_since = down_since or time.time()
             try:
                 smbclient.reset_connection_cache()
             except Exception:

@@ -16,7 +16,9 @@ on the next ODS recreate; a host FUSE mount isn't visible to Docker without `all
   copy is kept beside it as `<name>.conflict-<time>.md` on both sides.
 - Deleted on one side (and unchanged on the other) → moved to `.vault-trash/<time>/` on the other
   side. Nothing is erased. Folders are created, never removed.
-- Skips files over 50 MB, temp/lock files and `.obsidian/workspace*`.
+- Skips files over 50 MB, temp/lock files and `.obsidian/workspace*`, and `node_modules`,
+  `__pycache__` and `.venv` folders.
+- A file that can't be copied is logged and retried; the rest still syncs. The pass stops only when the NAS is gone.
 - State (last synced size + mtime per file): `~/ods/data/jarvis-vault-sync/state.json`.
 
 ## Settings (environment)
