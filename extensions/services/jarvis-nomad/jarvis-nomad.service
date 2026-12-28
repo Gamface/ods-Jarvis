@@ -1,0 +1,13 @@
+[Unit]
+Description=Jarvis: Project NOMAD's offline library and maps (MCP on 172.19.0.1:7723, map page on 127.0.0.1:7724)
+
+[Service]
+EnvironmentFile=%h/ods/data/jarvis-nomad/nomad.env
+WorkingDirectory=%h/Documents/ODS/jarvis/extensions/services/jarvis-nomad
+ExecStart=%h/ods/data/jarvis-nomad/venv/bin/python server.py
+Restart=always
+RestartSec=10
+MemoryMax=3G
+
+[Install]
+WantedBy=default.target
