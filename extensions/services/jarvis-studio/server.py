@@ -165,7 +165,10 @@ def studio_make_image(prompt: str, title: str | None = None, size: str = "512x51
     (default), 768x512, 512x768, 768x768; with SDXL-Turbo also 1024x576 / 576x1024 (video),
     768x1152 (book cover, portrait) or 1024x1024. model: SD-Turbo (default, fast) or SDXL-Turbo
     if downloaded. Takes about 20 s at 512x512 (about 50 s at 768x768) on the Intel
-    graphics via Vulkan. Saved to ~/Music/Jarvis/images and shown in
+    graphics via Vulkan. LEAVE model EMPTY for the best result: the picture is then made with
+    Z-Image-Turbo on GAMFace16's graphics card at about one megapixel in the shape of `size`
+    (any size above works), and on this computer only if GAMFace16 can't be used. Name a model
+    only when the user asks for it or to match earlier SD-Turbo pictures. Saved to ~/Music/Jarvis/images and shown in
     the dashboard's Studio box. Waits if a song is being made."""
     from studio import images
     return images.make_image(prompt, title, size, model, seed)
@@ -1162,6 +1165,16 @@ def play_today() -> str:
     """What was written today (treatments and scripts) with links to the Google Docs."""
     from studio import plays
     return plays.today_summary()
+
+
+@mcp.tool()
+@guarded("wake_gamface16")
+def studio_wake_gamface16() -> str:
+    """Wake up GAMFace16 (the Windows PC with the graphics card) if it is asleep, or check that it is
+    on and ComfyUI is ready. Can take up to 4 minutes. New songs wake it by themselves, so use this
+    only when the user asks to wake it or check it. It cannot turn the PC off or control it."""
+    from studio import remote_song
+    return remote_song.wake()
 
 
 class BearerAuth:

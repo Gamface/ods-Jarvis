@@ -172,6 +172,13 @@ def generate_music(caption: str, out: Path, duration: float = 30, lyrics: str | 
             "duration": duration, "strength": strength,
             "src_audio": str(src_audio) if src_audio else None, "bpm": bpm, "key": key,
             "time_signature": time_signature, "language": language, "seed": seed}
+    from . import remote_song
+    why = ""
+    if task == "text2music" and remote_song.URL:   # new songs: another PC's graphics card first
+        try:
+            return remote_song.generate(caption, out, duration, lyrics, bpm, key, time_signature, language, seed)
+        except remote_song.RemoteUnavailable as e:
+            why = f"this computer, because {remote_song.NAME} couldn't do it ({e})"
     from .images import heavy_job  # one heavy AI job at a time (songs and images)
     with heavy_job("song"):
         _check_memory_for_song()
@@ -179,7 +186,10 @@ def generate_music(caption: str, out: Path, duration: float = 30, lyrics: str | 
                           json.dumps(args)], timeout=7200)
     for line in proc.stdout.splitlines():
         if line.startswith("OUTPUT "):
-            return Path(line[7:].strip())
+            made = Path(line[7:].strip())
+            if why:
+                remote_song.MADE_BY[str(made)] = why
+            return made
     raise RuntimeError("ACE-Step finished without an output file")
 
 
@@ -209,6 +219,9 @@ def make_song(caption: str, title: str | None = None, lyrics: str | None = None,
         f"Length: {duration:.0f} s\nSeed: {seed if seed is not None else 'random'}\n\n"
         f"Lyrics:\n{lyrics or '[Instrumental]'}\n")
     report = [f"New song '{title}' ({'vocals' if lyrics else 'instrumental'}, {duration:.0f} s): {dest}"]
+    from .remote_song import MADE_BY
+    if str(raw) in MADE_BY:
+        report.append(f"Made on {MADE_BY.pop(str(raw))}.")
     if add_to_library:
         job = sd.wait(sd.submit(str(dest)))
         report.append(f"Added to the library as '{job['title']}' ({job.get('key')}, {job.get('bpm')} BPM, "

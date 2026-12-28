@@ -126,6 +126,17 @@ The script needs no sudo and is safe to run again. It does five things:
 
 Add the entry the script prints to `~/ods/data/hermes/config.yaml` under `mcp_servers:`, then run `docker restart ods-hermes`.
 
+### Another PC's graphics card (optional)
+
+New songs (ACE-Step 1.5) and single pictures (Z-Image-Turbo) can be made in ComfyUI on another PC. Add to `studio.env` and restart both services:
+
+- `JARVIS_COMFY_URL`: ComfyUI's address. Empty or missing: everything is made on this computer.
+- `JARVIS_COMFY_NAME`: what to call that PC in reports.
+- `JARVIS_WAKE_MAC`: its hardware address, to wake it when asleep (Wake-on-LAN). Empty: never wake it.
+- `JARVIS_REMOTE_PICTURES=0`: only songs go there.
+
+If that PC can't do a job, this computer does it, and the report says why. Book pages and explainer scenes are always made here.
+
 ### Dependencies, installed separately
 
 | What | Where |
