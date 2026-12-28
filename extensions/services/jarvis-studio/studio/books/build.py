@@ -101,7 +101,8 @@ def make_pictures(book: dict, cache: Path, progress, want_cover: bool) -> tuple[
     return pics, cover
 
 
-def _interior(book: dict, pics: dict, d: Path, cache: Path, progress) -> tuple[Path, int, list[str]]:
+def _interior(book: dict, pics: dict, d: Path, cache: Path, progress,
+              for_kdp: bool = True) -> tuple[Path, int, list[str]]:
     notes = []
     dest = d / f"{book['title'][:80].replace('/', '-')}.pdf"
     if book["kind"] == "picture":
@@ -127,7 +128,7 @@ def _interior(book: dict, pics: dict, d: Path, cache: Path, progress) -> tuple[P
     if book["kind"] != "puzzle" and "Contents" in subprocess.run(["pdftotext", "-l", "6", str(dest), "-"],
                                                                  capture_output=True, text=True).stdout:
         toc = layout.chapter_pages(dest, len(book.get("outline", [])))
-    pad = max(0, kdp.MIN_PAGES - pages)
+    pad = max(0, kdp.MIN_PAGES - pages) if for_kdp else 0   # a PDF-only build (lead magnet) isn't padded
     if toc or pad:
         layout.print_pdf(make(m, toc, pad), dest, cache)
         pages = layout.page_count(dest)
@@ -176,7 +177,7 @@ def build(title: str, progress=lambda step, frac=None: None, formats=None) -> st
     pages = None
     if "pdf" in formats or "kdp" in formats:
         progress("laying out pages", 0.65)
-        pdf, pages, n2 = _interior(book, pics, d, cache, progress)
+        pdf, pages, n2 = _interior(book, pics, d, cache, progress, for_kdp="kdp" in formats)
         notes += n2
         made.append(f"Print PDF ({pages} pages, {book['trim']} in{', with bleed' if book['kind'] == 'picture' else ''}): {pdf}")
     ebook_cover = None
@@ -211,6 +212,12 @@ def build(title: str, progress=lambda step, frac=None: None, formats=None) -> st
                 pass
     if ebook_cover:
         made.append(f"Ebook cover (1600x2560): {ebook_cover}")
+    if "kdp" in formats and book["kind"] in ("novel", "ebook") and book["paper"] != "color":
+        from .templates import resolve
+        st = resolve(book)
+        if st["colour"]:
+            notes.append(f"The {st['name']} template uses colour: on {book['paper']} paper KDP prints it in greys. "
+                         "Fine as a PDF download; for a colour paperback pick colour paper, or use classic/modern.")
     if "epub" in formats and book["kind"] != "puzzle":
         progress("writing the EPUB", 0.93)
         ep = write_epub(book, d / f"{book['title'][:80].replace('/', '-')}.epub", ebook_cover, pics)

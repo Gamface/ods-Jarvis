@@ -165,7 +165,10 @@ def studio_make_image(prompt: str, title: str | None = None, size: str = "512x51
     (default), 768x512, 512x768, 768x768; with SDXL-Turbo also 1024x576 / 576x1024 (video),
     768x1152 (book cover, portrait) or 1024x1024. model: SD-Turbo (default, fast) or SDXL-Turbo
     if downloaded. Takes about 20 s at 512x512 (about 50 s at 768x768) on the Intel
-    graphics via Vulkan. Saved to ~/Music/Jarvis/images and shown in
+    graphics via Vulkan. LEAVE model EMPTY for the best result: the picture is then made with
+    Z-Image-Turbo on GAMFace16's graphics card at about one megapixel in the shape of `size`
+    (any size above works), and on this computer only if GAMFace16 can't be used. Name a model
+    only when the user asks for it or to match earlier SD-Turbo pictures. Saved to ~/Music/Jarvis/images and shown in
     the dashboard's Studio box. Waits if a song is being made."""
     from studio import images
     return images.make_image(prompt, title, size, model, seed)
@@ -614,14 +617,17 @@ from studio.books import puzzles as book_puzzles_mod  # noqa: E402
 @guarded("book_new")
 def book_new(title: str, kind: str = "novel", brief: str = "", audience: str = "", author: str = "",
              trim: str | None = None, paper: str | None = None, style: str | None = None,
-             target_words: int | None = None, replace: bool = False) -> str:
+             target_words: int | None = None, replace: bool = False, brand_kit: str | None = None,
+             template: str | None = None) -> str:
     """Start a book project. kind: novel, ebook (nonfiction), picture (children's picture book) or
     puzzle (puzzle book). brief: what it's about, in the user's words. trim: 5x8, 5.5x8.5, 6x9
     (novel/ebook default), 7x10, 8x10, 8x8, 8.5x8.5 (picture default), 8.5x11 (puzzle default).
     paper: white, cream (novels), color (picture books). style: picture look for picture books.
     target_words: words per chapter (novel 2500, ebook 1500) or per page (picture 40).
+    brand_kit / template: see book_plan (only when the operator wants the book branded).
     Next: book_plan (plan + outline), then the user approves the outline."""
-    b = books.create(title, kind, brief, audience, author, trim, paper, style, target_words, replace)
+    b = books.create(title, kind, brief, audience, author, trim, paper, style, target_words, replace,
+                     brand_kit=brand_kit, template=template)
     nxt = ("Next: add puzzles with book_puzzles." if b["kind"] == "puzzle" else
            "Next: write the plan (story bible / ebook plan / character sheet) and the outline with book_plan, "
            "then show the outline to the user for approval.")
@@ -635,7 +641,8 @@ def book_plan(title: str, plan: str | None = None, outline: list | str | None = 
               dedication: str | None = None, author: str | None = None, subtitle: str | None = None,
               target_words: int | None = None, approve: bool = False,
               cover_colors: list | str | None = None, cover_image: str | None = None,
-              cover_has_text: bool | None = None) -> str:
+              cover_has_text: bool | None = None, brand_kit: str | None = None,
+              template: str | None = None) -> str:
     """Save the book's plan and outline. plan: the story bible (novel: premise, characters, setting,
     tone, ending), ebook plan (reader, promise, key ideas) or theme sheet. outline: a list of
     {"title", "summary"} per chapter (picture books: one per page, with "picture"). characters:
@@ -652,11 +659,17 @@ def book_plan(title: str, plan: str | None = None, outline: list | str | None = 
     The path is a HOST path (~/Music/Jarvis/..., ~/Downloads files after studio_import_file):
     the Studio reads it directly even though your own file tools can't see those folders.
     Then run book_build to remake the covers.
+    brand_kit: a brand kit name (brand_kit tool) to brand the book: its fonts and colours, logo on
+    the title page and back cover, About-the-author and call-to-action pages at the end; "" = none.
+    template (novels/ebooks): classic (plain, black-and-white safe), modern (sans headings, open
+    paragraphs), workbook (lead magnet: colour title page and chapter bands, checklists, letter
+    size suits it), bold (big colour chapter openers); "" = by kind. Colour templates print in
+    greys on white/cream KDP paper. Rebuild with book_build to see it.
     A changed outline needs approval again. approve=True ONLY when the user
     has said the outline is OK (they can also approve on the dashboard's Books tab)."""
     b = books.set_plan(title, plan, outline, characters, style, cover, dedication, author, subtitle,
                        target_words, approve, cover_colors=cover_colors, cover_image=cover_image,
-                       cover_has_text=cover_has_text)
+                       cover_has_text=cover_has_text, brand_kit=brand_kit, template=template)
     rows = books.chapter_rows(b)
     head = (f"Saved. Outline ({len(rows)}):\n" + "\n".join(f"{r['n']}. {r['title']} — {r['summary']}" for r in rows)
             if rows else "Saved the plan. Add the outline next.")
@@ -715,6 +728,7 @@ def book_write(title: str, chapter: int | None = None, text: str = "", notes: st
     b = books.write(title, chapter, text, notes, append, chapter_title, picture, image, new_picture)
     c = b["chapters"][chapter - 1]
     target = b["target_words"]
+    unquoted = importer.check_quotes(b, c.get("text", "")) if b.get("source_package") else []
     left = [r["n"] for r in books.chapter_rows(b) if r["words"] < max(10, target * 0.7)]
     msg = f"Saved {'page' if b['kind'] == 'picture' else 'chapter'} {chapter}: {c['words']} words"
     if b["kind"] != "picture":
@@ -723,6 +737,11 @@ def book_write(title: str, chapter: int | None = None, text: str = "", notes: st
             msg += ". It's short: call book_context and keep going with append=True"
     msg += "." + (f" Still to write: {', '.join(map(str, left[:15]))}." if left else
                   " Everything is written: book_listing for the KDP listing, then book_build.")
+    if unquoted:
+        msg += ("\nCHECK QUOTES: these quoted passages are not word for word in the source. Any that "
+                "claim to quote the source must match it exactly (or become a paraphrase without quote "
+                "marks); your own example lines and prompts are fine, leave those as they are: "
+                + " | ".join(f'"{q}"' for q in unquoted[:6]))
     return msg
 
 
@@ -910,11 +929,252 @@ def play_book_next() -> str:
 
 
 @mcp.tool()
+@guarded("book_series_next")
+def book_series_next() -> str:
+    """Book series (nonfiction, about one book a day): call FIRST in every scheduled series run.
+    Returns exactly ONE step: WRITE (the next chapter, then [SILENT]), FINISH (listing + build, then
+    a short report), CHECK (build status, [SILENT]), WAIT/REST/NONE ([SILENT]). Do only that step.
+    Never approve an outline yourself; never publish or list anything for sale."""
+    from studio import series
+    return series.next_step()
+
+
+# --- content to book: import a source, propose an outline, user approves ------
+from studio import importer  # noqa: E402  (registers the "import" job)
+from studio import clipcut  # noqa: E402,F401  (registers the "clips" job)
+from studio import handoff  # noqa: E402,F401  (registers the "jarvis_draft" job)
+
+
+@mcp.tool()
+@guarded("import_source")
+def import_source(source: str, output: str = "ebook", title: str | None = None,
+                  language: str | None = None, jarvis_drafts: bool | None = None) -> str:
+    """CONTENT TO BOOK, step 1: import a webpage or YouTube link, a Google Docs / Slides / Drive
+    file link (the operator's own or shared with them, or 'anyone with the link'), a PDF, a Word
+    file (.docx) or an audio/video recording so it can become a book. Runs in the background (recordings are
+    transcribed locally with Whisper; scanned PDF pages are read with OCR, language picks the
+    OCR language, e.g. 'en' or 'fr'); returns a job id: check it with studio_jobs. output:
+    ebook, lead_magnet, show_notes or marketing_pack, several joined by commas, or "everything"
+    (all four: REPURPOSE EVERYTHING). With more than one output, background Jarvis runs draft each
+    part once the import is in (jarvis_drafts=False to do them yourself in chat); each part waits
+    for the operator's approval. Any import can make the others later too (import_repurpose). Files: host paths
+    from studio_find_files, or /opt/data/uploads/... for dashboard uploads. Only import material
+    the operator owns or has the right to reuse. Then: import_read, and import_propose (books) or
+    import_brief + import_draft (show notes, marketing pack), and WAIT for the operator to approve
+    (dashboard Import tab, or import_approve after they say yes)."""
+    src = importer.check_source(source)
+    outs = importer.outputs_from(output)
+    auto = len(outs) > 1 if jarvis_drafts is None else bool(jarvis_drafts)
+    job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
+                       {"source": src, "output": outs, "title": title, "language": language, "auto_draft": auto})
+    tail = (" When it's in, background Jarvis runs draft: " + ", ".join(importer.ALL_OUTPUTS[o] for o in outs)
+            + ". Tell the operator they'll be waiting on the Import tab." if auto else "")
+    return f"Queued import of {src}.{tail}\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
+
+
+@mcp.tool()
+@guarded("import_list")
+def import_list() -> str:
+    """Imported sources (content to book) and where each wanted output stands (outline or draft
+    waiting for approval, approved, Jarvis drafting, not started)."""
+    rows = importer.list_imports()
+    if not rows:
+        return "No imports yet. Use import_source."
+    return "\n".join(f"- {r['name']}: {r['kind']}, {r['words']} words, {r['images']} images — {r['status_text']}"
+                     + (" (books: " + ", ".join(r["books"].values()) + ")" if r.get("books") else "")
+                     for r in rows[:30])
+
+
+@mcp.tool()
+@guarded("import_read")
+def import_read(name: str, sections: str | None = None) -> str:
+    """CONTENT TO BOOK, step 2: read an imported source. Every passage has an id like [s12 p.4] or
+    [s7 2:10-4:05] (page, timestamp, paragraph). Without sections you get an overview and the text
+    from the start; pass sections="s40-s80" for more. Read all of it before proposing."""
+    return importer.read(name, sections)
+
+
+@mcp.tool()
+@guarded("import_propose")
+def import_propose(name: str, title: str, outline: list | str, audience: str = "", promise: str = "",
+                   subtitle: str = "", output: str | None = None, author: str = "", notes: str = "") -> str:
+    """CONTENT TO BOOK, step 3: propose the book. outline: a list of {"title", "summary",
+    "sources": "s3-s9, s14"}: the passages each chapter draws on (every chapter should have some).
+    audience: who it's for. promise: what the reader gets. notes: tone, what to cut (ads, small
+    talk, repetition), anything the operator asked for. Then SHOW the proposal to the operator and
+    stop: they approve it on the dashboard's Import tab or tell you to, and only then call
+    import_approve. Never approve on your own. output: ebook or lead_magnet (an import can have
+    one of each, with different titles); default: the import's wanted book output."""
+    meta = importer.propose(name, title, outline, audience, promise, subtitle, output, author, notes)
+    return (f"{importer.ALL_OUTPUTS[meta['output_proposed']]} proposal saved, waiting for the operator's approval "
+            "(dashboard: Import tab).\n\n" + importer.proposal_view(meta["proposal"]))
+
+
+@mcp.tool()
+@guarded("import_brief")
+def import_brief(name: str, output: str = "show_notes") -> str:
+    """SHOW NOTES / MARKETING PACK, step 1: the exact JSON shape and rules for output=show_notes
+    (summary, chapters with timestamps, takeaways, verified quotes, people, resources) or
+    output=marketing_pack (hooks, social posts per platform, email, blog post, clips to cut, quote
+    cards, SEO). Read the source with import_read too, then import_draft."""
+    from studio import repurpose
+    out = importer._output(output)
+    if out not in repurpose.FOLDERS:
+        return "Books use import_propose; import_brief is for show_notes and marketing_pack."
+    return repurpose.brief(name, out)
+
+
+@mcp.tool()
+@guarded("import_draft")
+def import_draft(name: str, output: str, content: dict | str | None = None,
+                 content_file: str | None = None, brand_kit: str | None = None) -> str:
+    """SHOW NOTES / MARKETING PACK, step 2: save the draft (JSON in import_brief's shape). Quotes
+    and quote cards must be word for word from the source or the save is refused with a list to
+    fix; times must exist in the recording. Renders Markdown + HTML (show notes also a YouTube
+    description; marketing packs also post files, quote-card pictures and a zip). Long JSON:
+    write it to /opt/data/books-inbox/<name>.json with write_file and pass content_file. Saving
+    again replaces the draft. The default brand kit styles the pages and quote cards (brand_kit:
+    another kit's name, or "" for none). Then show the operator and wait for their approval."""
+    from studio import repurpose
+    out = importer._output(output)
+    if out not in repurpose.FOLDERS:
+        raise ValueError("import_draft is for show_notes and marketing_pack; books use import_propose.")
+    if content is None and not content_file:
+        raise ValueError("Pass content (JSON) or content_file.")
+    res = repurpose.draft(name, out, content, content_file, BOOK_INBOX, brand_kit=brand_kit)
+    return repurpose.summary(res, out)
+
+
+@mcp.tool()
+@guarded("import_cut_clips")
+def import_cut_clips(name: str, clips: str | None = None, aspects: str = "9:16",
+                     captions: str = "highlight", hook: bool = True) -> str:
+    """MARKETING PACK: cut the pack's clips into ready-to-post videos (background job; check it with
+    studio_jobs). clips: "1,3" or leave out for all. aspects: "9:16" (Shorts/Reels/TikTok), "1:1",
+    "16:9", or several, e.g. "9:16,1:1". captions: highlight (word by word), pop, box, subtle, none.
+    hook=True puts the clip's hook as a headline at the top. Starts/ends snap to sentence edges.
+    YouTube sources: only that stretch is downloaded. Audio-only sources get a waveform video.
+    Saves into the import's outputs/marketing-pack/clips/. Never post them yourself."""
+    from studio import clipcut
+    d, pkg, meta = importer.load(name)
+    if "marketing_pack" not in meta.get("drafts", {}):
+        raise ValueError("No marketing pack yet: make one with import_brief + import_draft first.")
+    if captions not in clipcut.CAPTION_STYLES:
+        raise ValueError(f"captions must be one of {', '.join(clipcut.CAPTION_STYLES)}")
+    job = jobqueue.add("clips", f"{pkg['title'][:60]} clips",
+                       {"name": d.name, "clips": clips, "aspects": aspects, "captions": captions, "hook": hook})
+    return f"Queued clip cutting.\n{jobqueue.summary(job)}\nCheck it with studio_jobs(job_id)."
+
+
+@mcp.tool()
+@guarded("import_approve")
+def import_approve(name: str, title: str | None = None, author: str | None = None,
+                   output: str | None = None, brand_kit: str | None = None, template: str | None = None) -> str:
+    """ONLY after the operator said yes in this chat. Default (or output=ebook/lead_magnet): creates
+    the book project from the proposal, outline approved, chapters linked to their source passages
+    (book_context shows them while you write). output=show_notes or marketing_pack: marks that
+    draft approved (final). Never post, send or publish it anywhere yourself. The book uses the
+    default brand kit unless brand_kit names another ("" = unbranded); lead magnets get the
+    workbook template at letter size (template overrides, see book_plan). When both an ebook and
+    a lead-magnet outline are waiting, say which with output=ebook or output=lead_magnet."""
+    if output:
+        out = importer._output(output)
+        if out in importer.DOCS:
+            from studio import repurpose
+            repurpose.approve(name, out)
+            return f"{importer.DOCS[out]} approved. The files are in the import's outputs folder."
+    b = importer.approve(name, title, author, brand_kit, template, output=output)
+    from studio.books.templates import resolve
+    st = resolve(b)
+    look = f" Look: {st['name']} template" + (f", brand kit '{b['brand']}'." if st["kit"] else ", no brand kit.")
+    return (f"Created the book '{b['title']}' ({len(b['outline'])} chapters, outline approved).{look} "
+            f"Write it with book_context + book_write, chapter by chapter.")
+
+
+@mcp.tool()
+@guarded("import_repurpose")
+def import_repurpose(name: str, outputs: str = "everything", redo: bool = False) -> str:
+    """REPURPOSE EVERYTHING for an import that's already in: background Jarvis runs draft each
+    output that isn't drafted yet (outputs: "everything" or e.g. "lead_magnet, marketing_pack"),
+    one at a time, a few minutes each. redo=True drafts again even if a draft is waiting (not
+    approved ones). Each part waits for the operator's approval on the Import tab. Use when the
+    operator asks for it; to do one part yourself in chat, use import_propose / import_draft."""
+    from studio import handoff
+    d, pkg, meta = importer.load(name)
+    want = importer.outputs_from(outputs)
+    jobs, skipped = [], []
+    for o in want:
+        st = importer.part_state(meta, o)
+        if st == "approved" or (st in ("proposed", "draft") and not redo):
+            skipped.append(f"{importer.ALL_OUTPUTS[o]} ({importer.PART_TEXT[st]})")
+            continue
+        jobs.append(handoff.queue(d.name, o, via="hermes"))
+    out = []
+    if jobs:
+        out.append("Jarvis runs queued: " + ", ".join(f"{j['title']} [{j['id']}]" for j in jobs)
+                   + ". Each waits for approval on the Import tab when it's done.")
+    if skipped:
+        out.append("Skipped: " + "; ".join(skipped) + (" (redo=True to draft waiting ones again)" if not redo else ""))
+    return "\n".join(out) or "Nothing to do."
+
+
+@mcp.tool()
+@guarded("brand_kit")
+def brand_kit(name: str | None = None, colors: dict | list | str | None = None, fonts: str | None = None,
+              logo: str | None = None, logo_light: str | None = None, author: str | None = None,
+              tagline: str | None = None, website: str | None = None, socials: list | str | None = None,
+              about: str | None = None, cta: dict | str | None = None, template: str | None = None,
+              make_default: bool = False, delete: bool = False) -> str:
+    """The operator's BRAND KITS for books, lead magnets, show notes and quote cards. No arguments:
+    list kits, font pairs and templates. name only: show that kit. name + fields: create or update
+    it (ONLY with details the operator gave you; never invent a website, bio or offer).
+    colors: {"primary": "#14213d", "accent": "#fca311", "ink": text, "paper": page} (ink/paper
+    optional). fonts: classic, modern, editorial, geometric, friendly, elegant or bookish.
+    logo: a HOST image path (PNG/SVG/JPEG, e.g. ~/Pictures/logo.png or a dashboard upload);
+    logo_light: a white/light version for dark backgrounds; "" removes. about: author bio for the
+    book's About page. cta: {"heading", "text", "button", "url"} for the closing call-to-action
+    page. template: the kit's usual book template (classic, modern, workbook, bold). The first kit
+    becomes the default; make_default=True switches. New imports use the default kit; existing
+    books change only with book_plan(brand_kit=...). delete=True removes the kit."""
+    from studio import brand
+    from studio.books.templates import TEMPLATES
+    if delete:
+        if not name:
+            raise ValueError("Name the kit to delete.")
+        brand.delete(name)
+        return f"Deleted the brand kit '{name}'."
+    fields = dict(fonts=fonts, author=author, tagline=tagline, website=website, socials=socials, about=about,
+                  template=template)
+    if name and (colors is not None or logo is not None or logo_light is not None or cta is not None
+                 or make_default or any(v is not None for v in fields.values())):
+        kit = brand.save(name, colors=colors, logo=logo, logo_light=logo_light, cta=cta, make_default=make_default,
+                         **fields)
+        return "Saved.\n" + brand.describe(kit) + "\nRebuild a book (book_build) to see it."
+    if name:
+        return brand.describe(brand.load(name))
+    kits = brand.list_kits()
+    out = ["Brand kits: " + (", ".join(k["name"] + (" (default)" if k["default"] else "") for k in kits) or "none yet")]
+    out.append("Font pairs: " + "; ".join(f"{k}: {v[2]}" for k, v in brand.FONT_PAIRS.items()))
+    out.append("Templates: " + "; ".join(f"{k}: {v[0]}" for k, v in TEMPLATES.items()))
+    return "\n".join(out)
+
+
+@mcp.tool()
 @guarded("play_today")
 def play_today() -> str:
     """What was written today (treatments and scripts) with links to the Google Docs."""
     from studio import plays
     return plays.today_summary()
+
+
+@mcp.tool()
+@guarded("wake_gamface16")
+def studio_wake_gamface16() -> str:
+    """Wake up GAMFace16 (the Windows PC with the graphics card) if it is asleep, or check that it is
+    on and ComfyUI is ready. Can take up to 4 minutes. New songs wake it by themselves, so use this
+    only when the user asks to wake it or check it. It cannot turn the PC off or control it."""
+    from studio import remote_song
+    return remote_song.wake()
 
 
 class BearerAuth:

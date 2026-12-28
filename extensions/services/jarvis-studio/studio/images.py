@@ -90,13 +90,23 @@ def make_image(prompt: str, title: str | None = None, size: str = "512x512",
         raise ValueError("Keep the prompt under 1000 characters.")
     if size not in SIZES:
         raise ValueError(f"size must be one of {', '.join(sorted(SIZES))}")
-    model = model or DEFAULT_MODEL
+    from . import remote_picture
+    remote = model in (None, "", remote_picture.MODEL) and bool(remote_picture.URL)
+    model = DEFAULT_MODEL if model in (None, "", remote_picture.MODEL) else model
     if model not in MODELS:
         raise ValueError(f"model must be one of {', '.join(sorted(MODELS))}")
     title = (title or prompt.split(",")[0])[:60]
 
     started = datetime.datetime.now()
-    png = generate_png(prompt, size, model, seed, keep_loaded)
+    png, where = None, ""
+    if remote:                      # another PC's graphics card first, this computer if it can't
+        try:
+            png, size = remote_picture.generate(prompt, size, seed)
+            model, where = remote_picture.MODEL, f" Made on {remote_picture.NAME}'s graphics card."
+        except remote_picture.RemoteUnavailable as e:
+            where = f" Made on this computer, because {remote_picture.NAME} couldn't do it ({e})."
+    if png is None:
+        png = generate_png(prompt, size, model, seed, keep_loaded)
 
     dest = _unique(out_dir("images") / f"{safe_name(title)}.png")
     dest.write_bytes(png)
@@ -104,7 +114,7 @@ def make_image(prompt: str, title: str | None = None, size: str = "512x512",
     dest.with_suffix(".txt").write_text(
         f"Title: {title}\nPrompt: {prompt}\nModel: {model}  Size: {size}\n"
         f"Seed: {seed if seed is not None else 'random'}\nMade: {started:%Y-%m-%d %H:%M} ({secs:.0f} s)\n")
-    return f"New picture '{title}' ({size}, {model}, {secs:.0f} s): {dest}. It's in the Studio box on the dashboard."
+    return f"New picture '{title}' ({size}, {model}, {secs:.0f} s): {dest}. It's in the Studio box on the dashboard.{where}"
 
 
 # --- Editing and looking: masked repaint + previews Jarvis can inspect with his vision tool ----

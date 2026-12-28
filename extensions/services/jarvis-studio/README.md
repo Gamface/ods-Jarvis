@@ -63,6 +63,29 @@ Novels, nonfiction ebooks, children's picture books and puzzle books. Hermes wri
 
 Hermes tools: `book_new`, `book_plan`, `book_context`, `book_write`, `book_puzzles`, `book_listing`, `book_build`, `book_status`. Nothing is uploaded to KDP; the user publishes.
 
+### Brand kits and templates (`studio/brand.py`, `studio/books/templates.py`)
+A brand kit holds a logo (plus an optional light version for dark backgrounds), colours
+(primary, accent, text, page), a font pair from installed fonts (classic, modern, editorial,
+geometric, friendly, elegant, bookish), author, tagline, website, socials, an About-the-author
+bio and a call to action (heading, text, button, link). Kits live in
+`~/ods/data/jarvis-studio/brands/<slug>/` (`JARVIS_BRANDS`); the first is the default.
+
+Novels and ebooks pick a page template: **classic** (the original trade layout, black-and-white
+safe), **modern** (sans headings, open paragraphs, accent rules, tinted quote boxes),
+**workbook** (lead magnets: colour title page, colour chapter bands, checkbox lists, callouts,
+website and page number in the footer) or **bold** (large colour chapter openers with the
+number). A branded book gets the kit's fonts and colours, the logo on the title page and back
+cover, About-the-author and call-to-action pages at the end (also in the EPUB) and, with no
+cover picture, a typographic front cover. Dark logos sit on a small white plate on dark fills.
+Unbranded classic books lay out exactly as before. A book is branded only when its `brand` names
+a kit (new imports take the default kit; lead magnets also get workbook at 8.5x11 and no KDP
+padding on PDF-only builds), so setting a default never changes books already built. Colour
+templates print in greys on white or cream KDP paper; the build says so. Show notes and
+marketing-pack pages get the kit's fonts, colours, logo and links; quote cards use the kit's
+colours with the logo and website. Tools: `brand_kit`; `book_new`/`book_plan`/`import_approve`
+take `brand_kit` and `template`, `import_draft` takes `brand_kit`. Dashboard: Book studio →
+**Brand kit** (edit, upload logos, live preview of each template) and each book's **Look** card.
+
 ## Dashboard
 
 Open **http://127.0.0.1:7722**, or **Jarvis Studio** in the app menu. It runs as the `jarvis-studio-dashboard` user service and only answers on this computer.
@@ -103,6 +126,17 @@ The script needs no sudo and is safe to run again. It does five things:
 
 Add the entry the script prints to `~/ods/data/hermes/config.yaml` under `mcp_servers:`, then run `docker restart ods-hermes`.
 
+### Another PC's graphics card (optional)
+
+New songs (ACE-Step 1.5) and single pictures (Z-Image-Turbo) can be made in ComfyUI on another PC. Add to `studio.env` and restart both services:
+
+- `JARVIS_COMFY_URL`: ComfyUI's address. Empty or missing: everything is made on this computer.
+- `JARVIS_COMFY_NAME`: what to call that PC in reports.
+- `JARVIS_WAKE_MAC`: its hardware address, to wake it when asleep (Wake-on-LAN). Empty: never wake it.
+- `JARVIS_REMOTE_PICTURES=0`: only songs go there.
+
+If that PC can't do a job, this computer does it, and the report says why. Book pages and explainer scenes are always made here.
+
 ### Dependencies, installed separately
 
 | What | Where |
@@ -131,3 +165,68 @@ Add the entry the script prints to `~/ods/data/hermes/config.yaml` under `mcp_se
 
 `scripts/nomad_ai_relay.py` (user unit `nomad-ai-relay.service`) lets Project NOMAD's AI chat use the same OpenRouter model as Hermes. NOMAD can't send an API key, so the relay listens only on NOMAD's Docker network gateway (`172.18.0.1:8765`), adds `OPENROUTER_API_KEY` from Hermes's `.env` and pins the model to Hermes's `model.default`. In NOMAD, the remote AI URL is `http://172.18.0.1:8765` (set via `POST /api/ollama/configure-remote`). Install: `sed "s#@HERE@#$PWD#g" nomad-ai-relay.service > ~/.config/systemd/user/nomad-ai-relay.service && systemctl --user enable --now nomad-ai-relay`.
 
+
+## Import spike (`studio/ingest.py`)
+
+`python -m studio.ingest <url-or-path> [--title T] [--language en]` turns a webpage, YouTube
+link, PDF, DOCX or audio/video file into one package in `~/Documents/Jarvis/imports/<title>/`:
+`package.json` (title, source, metadata, sections with a `ref` back into the source: page,
+paragraph, table, URL block or timestamp), `text.md` (each passage tagged `[src:sN]`) and
+`images/`. YouTube uses the uploader's captions, then the original auto track, then Whisper.
+Not yet: pages that need JavaScript, Word tables in place.
+
+**Google Docs, Slides and Drive links.** A `docs.google.com/document|presentation/d/<id>` or
+`drive.google.com/file/d/<id>` (or `?id=`) link is fetched with rclone from the `gdrive:` remote
+(`JARVIS_GDRIVE_REMOTE`), so the operator's own and shared files work; Docs export as .docx, Slides
+as .pdf, Drive files download as they are (PDF, DOCX, audio/video, up to 2 GB). If rclone can't
+reach it, the public export URL is tried ('Anyone with the link'). Published-to-web pages
+(`/d/e/…/pub`) import as webpages. Folders and Sheets are refused. `metadata` records the link,
+Drive id, file name and `fetched_via`. Word and Google documents with no heading styles get
+headings from short all-bold or numbered lines ("3. Apostles are called").
+
+**Scanned PDFs (OCR).** A page with almost no text layer that is mostly an image is read with
+Tesseract (`apt install tesseract-ocr`, plus `tesseract-ocr-<lang>` for other languages; `--language
+fr` picks French). Pages are rendered at the scan's own resolution (150–400 dpi; resampling costs
+accuracy) and read 8 at a time, about half a second a page. Headings come from Tesseract's font
+size or a lone Title Case line; "CHAPTER 1" joins the title after it; contents pages and lists
+aren't split into headings; bullets keep their lines. Sections from OCR carry `"ocr": true` in their
+`ref` (shown as `p.12 (scan)`); `metadata.ocr` has the page count, language, dpi and mean confidence,
+and pages under 65% get a warning. A page where OCR finds fewer than 12 words is treated as a
+picture and its image is kept. Mixed PDFs only OCR the scanned pages. Quote checks allow small OCR
+misreadings (90% similar) in scanned passages only.
+
+### Content to book (`studio/importer.py`)
+Tools: `import_source` (background job) → `import_read` → `import_propose` (outline chapters carry
+`sources: "s3-s9"`) → operator approves on the dashboard's **⇪ Import** tab (or says yes and Jarvis
+calls `import_approve`) → an approved ebook / lead-magnet book project with the package copied to
+`<book>/sources/`. `book_context` adds each chapter's linked passages; `book_write` lists quoted
+passages that aren't word for word in the source. Show notes and marketing packs: below.
+
+### Repurpose everything (`studio/handoff.py`)
+An import can make several outputs: ebook, lead magnet, show notes and marketing pack ("Make:
+Everything" on the Import tab, or `import_source(output="everything")`, or a comma list). Each
+wanted output is a part with its own state (not started, Jarvis drafting, waiting for you,
+approved); one import can hold both an ebook and a lead-magnet outline (different titles) and
+become two books. With more than one output, a `jarvis_draft` job per part runs
+`docker exec -u hermes ods-hermes hermes -z <brief>` once the import is in: Jarvis reads the
+source and saves the outline (`import_propose`) or draft (`import_draft`), never approving
+anything. These jobs run in their own queue lane (`jobqueue.LANES`) so renders don't wait for them.
+A job fails if Jarvis didn't save the part, and the dashboard offers "Try again"; "Draft again"
+replaces a waiting draft; "+ Lead magnet" etc. adds an output to an existing import
+(`import_repurpose` from chat). On this machine a 1,200-word sermon took about 30 minutes for
+all four parts. `import_approve` needs `output=` when both book outlines are waiting.
+Older imports (one proposal per import) are read as one part plus any drafts they have.
+
+### Show notes and marketing packs (`studio/repurpose.py`)
+`import_brief(name, output)` gives Jarvis the JSON shape; `import_draft` checks it (quotes word for
+word in the source, times inside the recording, platform length limits) and renders to
+`<import>/outputs/show-notes/` (Markdown, HTML, YouTube description with chapters) or
+`outputs/marketing-pack/` (hooks, posts per platform, email, blog post, clips.csv, 1080×1080 quote
+cards drawn by headless Chrome, SEO, zip). The operator approves on the Import tab.
+
+### Clip videos (`studio/clipcut.py`)
+`import_cut_clips(name, clips, aspects, captions, hook)` (or the Import tab's "Cut clips" button)
+turns the marketing pack's clips into videos in `outputs/marketing-pack/clips/`: only that stretch
+of a YouTube video is downloaded (retries, then one cached full download in `<import>/media/`),
+Whisper snaps start/end to sentence edges, captions use the explainer caption styles, the hook is
+a headline at the top, audio is -14 LUFS. Audio-only sources get a waveform.

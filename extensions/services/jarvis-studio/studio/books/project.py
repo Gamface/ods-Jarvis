@@ -90,7 +90,8 @@ def _kind(kind: str | None) -> str:
 
 def create(title: str, kind: str, brief: str = "", audience: str = "", author: str = "",
            trim: str | None = None, paper: str | None = None, style: str | None = None,
-           target_words: int | None = None, replace: bool = False) -> dict:
+           target_words: int | None = None, replace: bool = False, brand_kit: str | None = None,
+           template: str | None = None) -> dict:
     kind = _kind(kind)
     title = (title or "").strip()[:120]
     d = book_dir(title)
@@ -113,15 +114,39 @@ def create(title: str, kind: str, brief: str = "", audience: str = "", author: s
             "target_words": int(target_words or k["target_words"]), "plan": "", "characters": {},
             "outline": [], "approved": False, "approved_at": None, "chapters": [], "puzzles": [],
             "listing": {}, "cover": {}, "dedication": "", "created": _now()}
+    _set_look(book, brand_kit, template)
     save(book)
     return book
+
+
+def _set_look(b: dict, brand_kit: str | None, template: str | None) -> None:
+    """brand_kit: a kit name ("" = unbranded); template: classic/modern/workbook/bold ("" = by kind/kit)."""
+    from .. import brand
+    from .templates import TEMPLATES
+    if brand_kit is not None:
+        if brand_kit.strip():
+            b["brand"] = brand.load(brand_kit)["name"]
+        else:
+            b.pop("brand", None)
+    if template is not None:
+        t = template.strip().lower()
+        if not t:
+            b.pop("template", None)
+        elif t not in TEMPLATES:
+            raise ValueError(f"template: one of {', '.join(TEMPLATES)}")
+        elif b["kind"] not in ("novel", "ebook"):
+            raise ValueError("Templates are for novels and ebooks (picture and puzzle books keep their own layout).")
+        else:
+            b["template"] = t
 
 
 def set_plan(title: str, plan: str | None = None, outline=None, characters=None, style: str | None = None,
              cover: str | None = None, dedication: str | None = None, author: str | None = None,
              subtitle: str | None = None, target_words: int | None = None, approve: bool = False,
-             cover_colors=None, cover_image: str | None = None, cover_has_text: bool | None = None) -> dict:
+             cover_colors=None, cover_image: str | None = None, cover_has_text: bool | None = None,
+             brand_kit: str | None = None, template: str | None = None) -> dict:
     b = load(title)
+    _set_look(b, brand_kit, template)
     if plan is not None:
         b["plan"] = plan.strip()[:20_000]
     if characters is not None:
@@ -169,6 +194,14 @@ def set_plan(title: str, plan: str | None = None, outline=None, characters=None,
         b["target_words"] = max(20, min(int(target_words), 8000))
     if outline is not None:
         new = _clean_outline(outline)
+        old = b.get("outline") or []
+        for i, item in enumerate(new):  # keep source links when Jarvis re-sends an outline without them
+            if "sources" not in item:
+                same = next((o for o in old if o.get("title") == item["title"] and o.get("sources")), None)
+                if same is None and i < len(old) and old[i].get("sources"):
+                    same = old[i]
+                if same is not None:
+                    item["sources"] = same["sources"]
         if new != b.get("outline"):
             b["outline"] = new
             b["approved"] = False  # a changed outline needs a fresh look
@@ -249,6 +282,10 @@ def _clean_outline(outline) -> list[dict]:
         item = {"title": t, "summary": s}
         if o.get("picture"):
             item["picture"] = str(o["picture"]).strip()[:600]
+        src = o.get("sources")
+        if src:  # source-section ids from an imported package (content-to-book)
+            src = src if isinstance(src, list) else re.split(r"[,\s]+", str(src))
+            item["sources"] = [str(x).strip() for x in src if re.fullmatch(r"s\d+", str(x).strip())][:400]
         out.append(item)
     return out
 
@@ -354,6 +391,11 @@ def context(title: str, chapter: int | None = None, budget: int = 22_000) -> str
             near.append(f"{r['n']}. {r['title']}")
     notes = [f"{r['n']}: {r['notes']}" for r in rows[:chapter - 1] if r["notes"]]
     prev = rows[chapter - 2]["text"] if chapter > 1 else ""
+    src_text = ""
+    if b.get("source_package"):
+        from ..importer import chapter_sources
+        src_text = chapter_sources(b, chapter)
+        budget += len(src_text)
     # trim the biggest pieces until it fits
     plan_cap, notes_n, prev_n = 6000, 12, 350
     while True:
@@ -365,6 +407,8 @@ def context(title: str, chapter: int | None = None, budget: int = 22_000) -> str
             body.append("CONTINUITY NOTES SO FAR:\n" + "\n".join(notes[-notes_n:]))
         if prev:
             body.append(f"END OF {unit.upper()} {chapter - 1}:\n" + _tail(prev, prev_n))
+        if src_text:
+            body.append(src_text)
         if cur["text"]:
             body.append(f"ALREADY WRITTEN IN {unit.upper()} {chapter} ({cur['words']} words), continue from:\n"
                         + _tail(cur["text"], 250))
@@ -396,6 +440,10 @@ def describe(title: str) -> str:
     trim_w, trim_h = TRIMS[b["trim"]]
     lines = [f"'{b['title']}' — {KINDS[b['kind']]['label']}, {b['trim']} in, {b['paper']} paper. "
              f"Status: {STATUS_TEXT.get(b['status'], b['status'])}."]
+    if b["kind"] in ("novel", "ebook") or b.get("brand"):
+        from .templates import resolve
+        st = resolve(b)
+        lines.append(f"Look: {st['name']} template, " + (f"brand kit '{b['brand']}'." if st["kit"] else "no brand kit."))
     if b["kind"] == "puzzle":
         from collections import Counter
         cnt = Counter(p["type"] for p in b.get("puzzles", []))

@@ -114,8 +114,29 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 
 /* book studio */
+.im-sec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.im-sec p { margin: 4px 0 0; color: var(--ink-2); white-space: pre-wrap; }
+.im-prev { width: 100%; height: 460px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin: 8px 0; }
+.im-clips { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.bk-card .actions select { width: auto; flex: 0 0 auto; }
+.im-clips figure { margin: 0; } .im-clips video { width: 200px; border-radius: 8px; background: #000; display: block; }
+.im-clips video.tall { width: 150px; } .im-clips figcaption { font-size: 12px; color: var(--ink-3); margin-top: 3px; }
+.im-files { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
+.im-imgs { display: flex; flex-wrap: wrap; gap: 8px; }
+.im-imgs img { height: 90px; border-radius: 6px; border: 1px solid var(--line); }
 .bk-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
 .bk-bar select { flex: 1 1 220px; max-width: 420px; }
+.br-prev { display: block; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; background: #fff; min-height: 120px; }
+.br-colors { display: flex; gap: 12px; flex-wrap: wrap; }
+.br-colors label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted, #888); }
+.br-colors input[type=color] { width: 64px; height: 34px; padding: 2px; border-radius: 6px; }
+.br-logo { max-height: 40px; max-width: 180px; background: #fff; border-radius: 6px; padding: 4px 8px; vertical-align: middle; }
+.im-part { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.im-part:last-of-type { border-bottom: 0; }
+.chip.st-proposed, .chip.st-draft { background: #f2a54133; color: #f2a541; }
+.chip.st-approved { background: #3fb95033; color: #3fb950; }
+.chip.st-failed { background: #f8514933; color: #f85149; }
+.chip.st-drafting { background: #58a6ff33; color: #58a6ff; }
 .bk-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 16px; background: var(--panel-2); }
 .bk-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .bk-head h2 { margin: 0; font-size: 1.15rem; }
@@ -338,6 +359,7 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
         <button data-mode="video" role="tab">▶ Video studio</button>
         <button data-mode="photo" role="tab">▣ Photo studio</button>
         <button data-mode="book" role="tab">❏ Book studio</button>
+        <button data-mode="import" role="tab">⇪ Import</button>
       </div>
       <span class="hint" id="modeHint">Songs from the library feed both studios.</span>
     </div>
@@ -725,6 +747,7 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
           <select id="bkSelect" aria-label="Book"><option value="">— pick a book —</option></select>
           <button class="btn sm" id="bkNewBtn" type="button">+ New book</button>
           <button class="btn sm ghost" id="bkFolderBtn" type="button">Open folder</button>
+          <button class="btn sm ghost" id="bkBrandBtn" type="button">Brand kit</button>
           <span class="hint" id="bkCount"></span>
         </div>
         <div id="bkNew" class="bk-card" hidden>
@@ -743,9 +766,33 @@ dialog.viewer .vbar { display: flex; justify-content: space-between; align-items
           <div class="field"><label class="f" for="bkBrief">What it's about</label><textarea id="bkBrief" style="min-height:80px" placeholder="A girl finds her mother's letters hidden in a lighthouse during a storm…"></textarea></div>
           <div class="actions"><button class="btn primary" id="bkCreate" type="button">Start the book</button><span class="hint">Then ask Jarvis to plan and outline it. Puzzle books you can make right here.</span></div>
         </div>
+        <div id="bkBrand" class="bk-card" hidden></div>
         <div id="bkDetail"><div class="empty">Pick a book, or start a new one.</div></div>
         <h3 class="sub-h">Book builds</h3>
         <div id="bkJobs" class="jobs"></div>
+      </div>
+    </section>
+    <section class="panel" id="importPanel" hidden>
+      <div class="panel-b">
+        <p class="pane-intro">Turn a webpage, YouTube video, Google Doc or Slides, PDF (scanned ones too), Word file or recording into a book, a lead magnet, show notes and a marketing pack, or all four at once ("Everything"). Jarvis reads it, proposes a title, reader and chapter outline with each chapter linked to the passages it uses, and waits for your approval here before a book project is made.</p>
+        <div class="row">
+          <div class="field" style="flex:3 1 300px"><label class="f" for="imSource">Web, YouTube or Google Docs/Drive link, or a file path</label><input type="text" id="imSource" placeholder="https://docs.google.com/… or ~/Downloads/talk.pdf"></div>
+          <div class="field"><label class="f" for="imOutput">Make</label><select id="imOutput"></select>
+            <label class="check" title="Jarvis drafts each part in the background as soon as the import is in; you approve each one here."><input type="checkbox" id="imAuto" checked> Jarvis drafts them</label></div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:2 1 240px"><label class="f" for="imTitle">Title (optional)</label><input type="text" id="imTitle" placeholder="from the source"></div>
+          <div class="field" style="flex:0 1 150px"><label class="f" for="imLang">Language</label><input type="text" id="imLang" placeholder="en" title="For scanned PDFs (OCR) and recordings: en, fr, de, es…"></div>
+          <div class="field"><label class="f" for="imFile">…or upload a file</label><input type="file" id="imFile" accept=".pdf,.docx,audio/*,video/*"></div>
+        </div>
+        <div class="actions"><button class="btn primary" id="imGo" type="button">Import</button><span class="hint" id="imHint">Only import material you own or have the right to reuse.</span></div>
+        <h3 class="sub-h">Imports in progress</h3>
+        <div id="imJobs" class="jobs"></div>
+        <div class="bk-bar" style="margin-top:14px">
+          <select id="imSelect" aria-label="Import"><option value="">— pick an import —</option></select>
+          <span class="hint" id="imCount"></span>
+        </div>
+        <div id="imDetail"><div class="empty">Pick an import, or import something above.</div></div>
       </div>
     </section>
     <datalist id="videoList"></datalist>
@@ -956,11 +1003,13 @@ for (const id of ["musicPanel", "videoPanel", "photoPanel"]) {
 function setMode(m) {
   $$(".mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
   $("#musicPanel").hidden = m !== "music"; $("#videoPanel").hidden = m !== "video"; $("#photoPanel").hidden = m !== "photo";
-  $("#bookPanel").hidden = m !== "book";
+  $("#bookPanel").hidden = m !== "book"; $("#importPanel").hidden = m !== "import";
   $("#modeHint").textContent = m === "photo" ? "Pictures you make or add here become covers, backgrounds and slides."
-    : m === "book" ? "Jarvis writes; you approve the outline here, then build EPUB, print PDF and KDP files." : "Songs from the library feed both studios.";
+    : m === "book" ? "Jarvis writes; you approve the outline here, then build EPUB, print PDF and KDP files."
+    : m === "import" ? "Sources become book projects after you approve Jarvis's outline." : "Songs from the library feed both studios.";
   if (m === "photo") loadPhotos();
   if (m === "book") setTimeout(loadBooks);
+  if (m === "import") setTimeout(loadImports);
   try { localStorage.setItem("jarvis-mode", m); } catch {}
 }
 $$(".mode button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
@@ -1254,6 +1303,7 @@ async function loadBook() {
         el("b", { text: `${p.n}. ${p.title}` }), el("span", { class: "hint", text: `${p.type} · ${p.difficulty}${p.story ? " · story" : ""}` }),
         el("button", { class: "btn sm ghost", type: "button", text: "Remove", onclick: () => { if (confirm(`Remove puzzle ${p.n}?`)) bookAction({ action: "remove_puzzle", n: p.n }); } }))))));
   }
+  if (b.kind === "novel" || b.kind === "ebook") kids.push(await lookCard(b));
   const fmts = isPz ? ["pdf", "kdp"] : ["epub", "pdf", "kdp"];
   const boxes = fmts.map(f => el("label", { class: "check" }, el("input", { type: "checkbox", value: f, checked: true }),
     { epub: " EPUB (Kindle, Apple Books)", pdf: " Print PDF", kdp: " KDP cover + listing kit" }[f]));
@@ -1270,6 +1320,109 @@ async function loadBook() {
 }
 $("#bkSelect").onchange = () => { bk.title = $("#bkSelect").value || null; bk.open.clear(); try { localStorage.setItem("jarvis-book", bk.title || ""); } catch {} loadBook(); };
 $("#bkNewBtn").onclick = () => { $("#bkNew").hidden = !$("#bkNew").hidden; };
+// ---- brand kits + book look
+const br = { data: null, cur: null };
+async function brandData(fresh) { if (!br.data || fresh) br.data = await api("/api/brand"); return br.data; }
+function previewImg(kit, tpl) {
+  const img = el("img", { class: "br-prev", alt: `Preview: ${tpl} template`, src: `/api/brand/preview?kit=${encodeURIComponent(kit || "")}&template=${encodeURIComponent(tpl)}&t=${Date.now()}` });
+  img.onerror = () => { img.alt = "Preview failed"; };
+  return img;
+}
+async function lookCard(b) {
+  let d; try { d = await brandData(); } catch (e) { return el("div", { class: "hint", text: e.message }); }
+  const kitSel = el("select", {}, el("option", { value: "", text: "No brand kit" }), ...d.kits.map(k => el("option", { value: k.name, text: k.name + (k.default ? " (default)" : ""), selected: k.name === b.brand })));
+  const tplSel = el("select", {}, el("option", { value: "", text: `Usual (${b.look || "classic"})` }),
+    ...Object.entries(d.templates).map(([k, v]) => el("option", { value: k, text: `${k}: ${v}`, selected: k === b.template })));
+  const holder = el("div");
+  const show = () => holder.replaceChildren(previewImg(kitSel.value, tplSel.value || (kitSel.value ? (b.look || "modern") : "classic")));
+  kitSel.onchange = tplSel.onchange = show; show();
+  return el("details", { class: "bk-card" }, el("summary", { text: `Look: ${b.look || "classic"} template${b.brand ? " · " + b.brand : ""}` }),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Brand kit" }), kitSel),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Template" }), tplSel)),
+    holder,
+    el("div", { class: "actions" }, el("button", { class: "btn sm primary", type: "button", text: "Save look",
+      onclick: () => bookAction({ action: "look", brand_kit: kitSel.value, template: tplSel.value }) }),
+      el("span", { class: "hint", text: "Sample pages: cover, title page, chapter opener. Workbook and bold use colour (KDP prints them in greys on white paper)." })));
+}
+async function renderBrand(pick) {
+  const box = $("#bkBrand");
+  let d; try { d = await brandData(true); } catch (e) { toast(e.message, true); return; }
+  if (pick !== undefined) br.cur = pick;
+  if (br.cur && !d.kits.some(k => k.name === br.cur)) br.cur = null;
+  if (br.cur === null && d.kits.length) br.cur = (d.kits.find(k => k.default) || d.kits[0]).name;
+  const k = d.kits.find(x => x.name === br.cur) || { colors: {}, cta: {} };
+  const isNew = !d.kits.some(x => x.name === br.cur);
+  const sel = el("select", { "aria-label": "Brand kit" }, ...d.kits.map(x => el("option", { value: x.name, text: x.name + (x.default ? " (default)" : ""), selected: x.name === br.cur })),
+    el("option", { value: "__new", text: "+ New kit", selected: isNew }));
+  sel.onchange = () => renderBrand(sel.value === "__new" ? "" : sel.value);
+  const inp = (val, ph) => { const i = el("input", { type: "text", placeholder: ph || "" }); i.value = val || ""; return i; };
+  const f = { name: inp(k.name, "Aldra Miller Books"), author: inp(k.author, "name on the books"), tagline: inp(k.tagline, "short line on lead-magnet covers"),
+    website: inp(k.website, "example.com"), socials: inp((k.socials || []).join(", "), "@handle, youtube.com/@channel") };
+  if (!isNew) f.name.disabled = true;
+  const col = {}; const cbox = el("div", { class: "br-colors" });
+  for (const [key, label] of [["primary", "Primary"], ["accent", "Accent"], ["ink", "Text"], ["paper", "Page"]]) {
+    col[key] = el("input", { type: "color", value: (k.colors || {})[key] || d.defaults[key] });
+    cbox.append(el("label", {}, label, col[key]));
+  }
+  const fonts = el("select", {}, ...Object.entries(d.pairs).map(([key, v]) => el("option", { value: key, text: `${key}: ${v}`, selected: key === (k.fonts || "classic") })));
+  const tpl = el("select", {}, el("option", { value: "", text: "By book kind" }), ...Object.entries(d.templates).map(([key, v]) => el("option", { value: key, text: `${key}: ${v}`, selected: key === k.template })));
+  const about = el("textarea", { style: "min-height:70px", placeholder: "About the author: a short bio for the last pages" }); about.value = k.about || "";
+  const cta = k.cta || {};
+  const c = { heading: inp(cta.heading, "Get the free scorecard"), text: inp(cta.text, "One or two sentences on what they get"), button: inp(cta.button, "Download it"), url: inp(cta.url, "https://example.com/start") };
+  const mkDefault = el("input", { type: "checkbox", checked: !!k.default });
+  const prevTpl = el("select", {}, ...Object.keys(d.templates).map(t => el("option", { value: t, text: t, selected: t === (k.template || "modern") })));
+  const prev = el("div");
+  const showPrev = () => prev.replaceChildren(isNew ? el("div", { class: "hint", text: "Save the kit to see a preview." }) : previewImg(k.name, prevTpl.value));
+  prevTpl.onchange = showPrev; showPrev();
+  const upload = (which) => {
+    const fi = el("input", { type: "file", accept: ".png,.jpg,.jpeg,.webp,.svg", style: "max-width:220px" });
+    fi.onchange = async () => {
+      if (!fi.files[0]) return; if (isNew) { toast("Save the kit first", true); return; }
+      const fd = new FormData(); fd.append("file", fi.files[0]); fd.append("name", k.name); fd.append("which", which);
+      try { const r = await fetch("/api/brand/logo", { method: "POST", headers: { "X-Jarvis": "1" }, body: fd });
+        const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText); toast(j.message); renderBrand(k.name); }
+      catch (e) { toast(e.message, true); }
+    };
+    return fi;
+  };
+  const logoNow = (key) => k[key] ? el("img", { class: "br-logo", src: `/api/brand/logo-file?name=${encodeURIComponent(k.name)}&which=${key}&t=${Date.now()}`, alt: "" }) : el("span", { class: "hint", text: "none" });
+  const save = async () => {
+    const name = f.name.value.trim(); if (!name) { toast("Give the kit a name", true); return; }
+    try {
+      const r = await api("/api/brand/save", { name, author: f.author.value, tagline: f.tagline.value, website: f.website.value, socials: f.socials.value,
+        about: about.value, fonts: fonts.value, template: tpl.value, make_default: mkDefault.checked,
+        colors: Object.fromEntries(Object.entries(col).map(([key, i]) => [key, i.value])),
+        cta: Object.fromEntries(Object.entries(c).map(([key, i]) => [key, i.value])) });
+      toast(r.message); renderBrand(r.kit.name); if (bk.title) loadBook();
+    } catch (e) { toast(e.message, true); }
+  };
+  const notes = (d.notes[k.name] || []).filter(n => !n.startsWith("No logo"));
+  box.replaceChildren(
+    el("div", { class: "bk-bar" }, el("b", { text: "Brand kit" }), sel, el("span", { class: "hint", text: "Logo, colours, fonts, bio and call to action for books, lead magnets, show notes and quote cards." })),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Kit name" }), f.name),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Author" }), f.author),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Tagline" }), f.tagline)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Website" }), f.website),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Socials (comma separated)" }), f.socials)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Colours" }), cbox),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Fonts" }), fonts),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Usual template" }), tpl)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Logo" }), el("div", {}, logoNow("logo"), " ", upload("logo"))),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Light logo (for dark backgrounds, optional)" }), el("div", {}, logoNow("logo_light"), " ", upload("logo_light")))),
+    el("div", { class: "field" }, el("label", { class: "f", text: "About the author" }), about),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Call to action: heading" }), c.heading),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Text" }), c.text)),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Button" }), c.button),
+      el("div", { class: "field", style: "flex:2 1 260px" }, el("label", { class: "f", text: "Link" }), c.url)),
+    el("div", { class: "hint", text: notes.join(" "), hidden: !notes.length }),
+    el("div", { class: "actions" }, el("button", { class: "btn primary", type: "button", text: "Save kit", onclick: save }),
+      el("label", { class: "check" }, mkDefault, " Default for new imports"),
+      isNew ? null : el("button", { class: "btn sm ghost", type: "button", text: "Delete kit", onclick: async () => {
+        if (!confirm(`Delete the brand kit '${k.name}'? Books that use it go back to unbranded at their next build.`)) return;
+        try { const r = await api("/api/brand/save", { name: k.name, delete: true }); toast(r.message); renderBrand(null); } catch (e) { toast(e.message, true); } } })),
+    el("div", { class: "row" }, el("div", { class: "field" }, el("label", { class: "f", text: "Preview template" }), prevTpl)), prev);
+}
+$("#bkBrandBtn").onclick = () => { const b = $("#bkBrand"); b.hidden = !b.hidden; if (!b.hidden) renderBrand(); };
 $("#bkFolderBtn").onclick = () => api("/api/open", { path: (bk.title && bk.folder) || "books/" }).then(r => toast(r.message)).catch(e => toast(e.message, true));
 $("#bkCreate").onclick = async () => {
   const title = $("#bkTitle").value.trim();
@@ -1281,6 +1434,173 @@ $("#bkCreate").onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 setInterval(() => { if (!$("#bookPanel").hidden) loadBooks(); }, 5000);
+/* ---------- Import (content to book) ---------- */
+const im = { name: null, jobStatus: {} };
+async function loadImports() {
+  let r; try { r = await api("/api/imports"); } catch { return; }
+  const out = $("#imOutput");
+  if (!out.options.length) out.replaceChildren(...Object.entries(r.outputs).map(([k, v]) => el("option", { value: k, text: v })),
+    ...Object.entries(r.later).map(([k, v]) => el("option", { value: k, text: v + " (later)", disabled: true })));
+  const sel = $("#imSelect"), cur = im.name || (() => { try { return localStorage.getItem("jarvis-import"); } catch { return null; } })();
+  const st = { imported: "not started", working: "Jarvis drafting", review: "waiting for you", done: "all approved" };
+  sel.replaceChildren(el("option", { value: "", text: "— pick an import —" }),
+    ...r.imports.map(x => el("option", { value: x.name, text: `${x.title} · ${x.kind} · ${st[x.status] || x.status}` })));
+  $("#imCount").textContent = r.imports.length ? `${r.imports.length} import${r.imports.length > 1 ? "s" : ""}` : "";
+  const prev = im.jobStatus;
+  im.jobStatus = Object.fromEntries(r.jobs.map(j => [j.id, j.status]));
+  let fresh = null;
+  for (const j of r.jobs) if (prev[j.id] && prev[j.id] !== j.status) {
+    if (j.kind === "jarvis_draft") {
+      if (j.status === "done") toast(`Jarvis drafted: ${j.title}`);
+      if (j.status === "failed") toast(`Jarvis couldn't finish: ${j.title}`, true);
+      if (j.args?.name === im.name) loadImport();
+      continue;
+    }
+    if (j.status === "done") { toast(`Imported: ${j.title}`); fresh = r.imports[0]?.name; }
+    if (j.status === "failed") toast(`Import failed: ${j.title}`, true);
+  }
+  const pick = fresh || (cur && r.imports.some(x => x.name === cur) ? cur
+    : (r.imports.find(x => x.status === "review") || r.imports[0])?.name);
+  if (pick && r.imports.some(x => x.name === pick)) { sel.value = pick; if (im.name !== pick || fresh) { im.name = pick; loadImport(); } }
+  $("#imJobs").replaceChildren(...(r.jobs.length ? r.jobs.map(renderQueueJob) : [el("div", { class: "empty", text: "Nothing importing." })]));
+}
+$("#imSelect").onchange = e => { im.name = e.target.value || null; try { localStorage.setItem("jarvis-import", im.name || ""); } catch {} loadImport(); };
+$("#imGo").onclick = async () => {
+  const btn = $("#imGo"), f = $("#imFile").files[0];
+  let source = $("#imSource").value.trim();
+  if (!f && !source) { toast("Paste a link or a path, or choose a file", true); return; }
+  btn.disabled = true;
+  try {
+    if (f) {
+      $("#imHint").textContent = `Uploading ${f.name}…`;
+      const fd = new FormData(); fd.append("file", f);
+      const r = await fetch("/api/import/upload", { method: "POST", headers: { "X-Jarvis": "1" }, body: fd });
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.statusText);
+      source = j.path;
+    }
+    const r = await api("/api/import/add", { source, output: $("#imOutput").value, title: $("#imTitle").value, language: $("#imLang").value, auto_draft: $("#imAuto").checked });
+    toast(r.message); $("#imSource").value = ""; $("#imFile").value = ""; $("#imTitle").value = "";
+    loadImports();
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; $("#imHint").textContent = "Only import material you own or have the right to reuse."; }
+};
+async function importAction(data) {
+  try { const r = await api("/api/import/action", { name: im.name, ...data }); toast(r.message); await loadImport(); loadImports(); return r; }
+  catch (e) { toast(e.message, true); }
+}
+function copyBtn(text) {
+  return el("button", { class: "btn sm", type: "button", text: "Copy", onclick: () => navigator.clipboard.writeText(text).then(() => toast("Copied: paste it to Jarvis")) });
+}
+async function loadImport() {
+  if (!im.name) { $("#imDetail").replaceChildren(el("div", { class: "empty", text: "Pick an import, or import something above." })); return; }
+  try { localStorage.setItem("jarvis-import", im.name); } catch {}
+  let r; try { r = await api("/api/import?name=" + encodeURIComponent(im.name)); } catch (e) { toast(e.message, true); return; }
+  const outLabel = { ebook: "ebook", lead_magnet: "lead magnet" }[r.output] || r.output;
+  const md = r.metadata, meta = [r.source.kind, md.author || md.channel, md.duration, md.pages && md.pages + " pages",
+    `${r.stats.words} words`, `${r.stats.images} images`, md.transcript].filter(Boolean).join(" · ");
+  const kids = [el("div", { class: "bk-head" }, el("h2", { text: r.title }), el("span", { class: "hint", text: meta }))];
+  kids.push(el("div", { class: "hint" }, "Source: ", /^https?:/.test(r.source.uri)
+    ? el("a", { href: r.source.uri, target: "_blank", rel: "noopener", text: r.source.uri }) : r.source.uri));
+  for (const w of r.warnings) kids.push(el("div", { class: "bk-gate", text: "⚠ " + w }));
+  // ---- what this import makes, and where each part stands
+  const chip = { todo: "not started", drafting: "Jarvis drafting…", proposed: "waiting for you", draft: "waiting for you", approved: "approved", failed: "Jarvis couldn't finish" };
+  const have = new Set(r.parts.map(x => x.output));
+  const rowsP = r.parts.map(x => el("div", { class: "im-part" },
+    el("b", { text: x.label }), el("span", { class: "chip st-" + x.state, text: chip[x.state] || x.state }),
+    x.book ? el("span", { class: "hint", text: "book: " + x.book }) : null,
+    x.error ? el("span", { class: "hint", text: "⚠ " + x.error }) : null,
+    x.state === "todo" || x.state === "failed" ? el("button", { class: "btn sm", type: "button", text: x.state === "failed" ? "Try again" : "Ask Jarvis",
+      onclick: () => importAction({ action: "draft", output: x.output }) }) : null,
+    x.state === "proposed" || x.state === "draft" ? el("button", { class: "btn sm ghost", type: "button", text: "Draft again",
+      onclick: () => { if (confirm(`Have Jarvis draft the ${x.label.toLowerCase()} again? The waiting one is replaced.`)) importAction({ action: "draft", output: x.output }); } }) : null));
+  const left = r.parts.filter(x => x.state === "todo" || x.state === "failed").length;
+  const addable = Object.entries(r.all_outputs).filter(([k]) => !have.has(k));
+  kids.push(el("h3", { class: "sub-h", text: "What it makes" }), el("div", { class: "bk-card" }, ...rowsP,
+    el("div", { class: "actions" },
+      left > 1 ? el("button", { class: "btn sm primary", type: "button", text: `Ask Jarvis to draft all ${left}`, onclick: () => importAction({ action: "draft_all" }) }) : null,
+      ...addable.map(([k, v]) => el("button", { class: "btn sm ghost", type: "button", text: "+ " + v, title: `Have Jarvis draft a ${v.toLowerCase()} from this too`,
+        onclick: () => importAction({ action: "draft", output: k }) })),
+      el("span", { class: "hint", text: "Jarvis drafts in the background, a few minutes each. Nothing is used until you approve it." }))));
+  // ---- book outlines waiting, and books made
+  for (const [out, pv] of Object.entries(r.proposals || {})) {
+    const p = pv.proposal;
+    const title = el("input", { type: "text" }); title.value = p.title;
+    const outline = el("textarea", { style: "min-height:180px" }); outline.value = pv.outline_text;
+    kids.push(el("h3", { class: "sub-h", text: pv.label }));
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `Jarvis proposed the ${pv.label.toLowerCase()} outline. ` }),
+      "Check it, change anything, then approve. Nothing is written until you do."));
+    const info = [p.subtitle && ["Subtitle", p.subtitle], p.audience && ["Reader", p.audience], p.promise && ["Promise", p.promise], p.notes && ["Notes", p.notes]].filter(Boolean);
+    kids.push(el("div", { class: "bk-card" },
+      el("div", { class: "field" }, el("label", { class: "f", text: "Title" }), title),
+      ...info.map(([k, v]) => el("div", { class: "hint", style: "margin:4px 0" }, el("b", { text: k + ": " }), v)),
+      el("div", { class: "field" }, el("label", { class: "f", text: "Outline (one chapter per line: title — summary [sources: s3-s9])" }), outline),
+      ...(p.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })),
+      el("div", { class: "actions" },
+        el("button", { class: "btn sm", type: "button", text: "Save outline", onclick: () => importAction({ action: "outline", output: out, outline: outline.value }) }),
+        el("button", { class: "btn sm primary", type: "button", text: `Approve and make the ${pv.label.toLowerCase()}`, onclick: async () => {
+          if (outline.value.trim() !== pv.outline_text.trim()) await importAction({ action: "outline", output: out, outline: outline.value });
+          const res = await importAction({ action: "approve", output: out, title: title.value });
+          if (res?.book) { bk.title = res.book; try { localStorage.setItem("jarvis-book", res.book); } catch {} }
+        } }))));
+  }
+  for (const [out, book] of Object.entries(r.books || {})) {
+    const ask = `Write the next chapter of '${book}'`;
+    kids.push(el("div", { class: "bk-gate" }, el("b", { text: `${r.all_outputs[out]} created: ${book}. ` }), `Ask Jarvis: "${ask}". `, copyBtn(ask), " ",
+      el("button", { class: "btn sm", type: "button", text: "Open in Book studio", onclick: () => {
+        bk.title = book; try { localStorage.setItem("jarvis-book", book); } catch {} setMode("book"); } })));
+  }
+  for (const [key, dr] of Object.entries(r.drafts || {})) {
+    if (!dr.status) continue;   // not drafted yet: see "What it makes"
+    kids.push(el("h3", { class: "sub-h", text: dr.label }));
+    const when = dr.saved ? new Date(dr.saved).toLocaleString() : "";
+    const head = dr.status === "approved"
+      ? el("div", { class: "hint" }, el("b", { text: "Approved. " }), `Saved ${when}. Ready to use.`)
+      : el("div", { class: "bk-gate" }, el("b", { text: "Draft waiting for you. " }), `Saved ${when}. Read it, ask Jarvis for changes in chat, or approve it. `,
+          el("button", { class: "btn sm primary", type: "button", text: "Approve", onclick: () => importAction({ action: "approve_draft", output: key }) }));
+    const box = el("div", { class: "bk-card" }, head,
+      ...(dr.warnings || []).map(w => el("div", { class: "hint", text: "⚠ " + w })));
+    if (dr.preview) box.append(el("iframe", { class: "im-prev", src: "/files/" + encodeURI(dr.preview), sandbox: "", title: dr.label + " preview" }));
+    if (key === "marketing_pack" && dr.clip_count && r.source.kind in { youtube: 1, media: 1 }) {
+      const asp = el("select", {}, el("option", { value: "9:16", text: "9:16 (Shorts, Reels, TikTok)" }),
+        el("option", { value: "1:1", text: "1:1 (feed)" }), el("option", { value: "16:9", text: "16:9" }),
+        el("option", { value: "9:16,1:1", text: "9:16 and 1:1" }));
+      const capSel = el("select", {}, ...["highlight", "pop", "box", "subtle", "none"].map(c => el("option", { value: c, text: "captions: " + c })));
+      box.append(el("div", { class: "actions" },
+        el("button", { class: "btn sm", type: "button", text: `Cut ${dr.clip_count} clip video${dr.clip_count > 1 ? "s" : ""}`,
+          onclick: () => importAction({ action: "cut_clips", aspects: asp.value, captions: capSel.value }) }), asp, capSel,
+        el("span", { class: "hint", text: "Snaps to full sentences; about a minute per clip." })));
+    }
+    if (dr.clips_cut?.length) box.append(el("div", { class: "im-clips" }, ...dr.clips_cut.map(c =>
+      el("figure", {}, el("video", { src: "/files/" + encodeURI(c.file), controls: true, preload: "metadata", class: c.aspect === "9:16" ? "tall" : "" }),
+        el("figcaption", { text: `#${c.clip} · ${c.aspect} · ${c.seconds} s` })))));
+    box.append(el("div", { class: "im-files" }, ...dr.files.map(f => el("a", { href: "/files/" + encodeURI(f), target: "_blank", rel: "noopener", text: f.split("/outputs/")[1] || f }))));
+    kids.push(box);
+  }
+  kids.push(el("h3", { class: "sub-h", text: "Source" }));
+  const filter = el("input", { type: "text", placeholder: "show passages, e.g. s3-s9 or a word" });
+  const list = el("div");
+  const drawList = () => {
+    const q = filter.value.trim().toLowerCase(); let ids = null;
+    const m = q.match(/^s?(\d+)(?:\s*-\s*s?(\d+))?$/);
+    if (m) { const a = +m[1], b = +(m[2] || m[1]); ids = new Set(); for (let i = Math.min(a, b); i <= Math.max(a, b); i++) ids.add("s" + i); }
+    const rows = r.sections.filter(s => ids ? ids.has(s.id) : !q || (s.heading + " " + s.text).toLowerCase().includes(q)).slice(0, 150);
+    list.replaceChildren(...rows.map(s => el("div", { class: "im-sec" },
+      el("span", { class: "chip", text: `${s.id}${s.ref ? " · " + s.ref : ""}` }),
+      s.heading ? el("b", { text: " " + s.heading }) : "",
+      s.text ? el("p", { text: s.text.length > 700 ? s.text.slice(0, 700) + " …" : s.text }) : "")));
+    if (!rows.length) list.append(el("div", { class: "empty", text: "No passages match." }));
+  };
+  filter.oninput = drawList; drawList();
+  kids.push(el("details", { class: "bk-card", open: false },
+    el("summary", { text: `Source passages (${r.stats.sections})` }), el("div", { class: "field" }, filter), list));
+  if (r.images.length) kids.push(el("details", { class: "bk-card" }, el("summary", { text: `Pictures (${r.images.length})` }),
+    el("div", { class: "im-imgs" }, ...r.images.map(src => el("a", { href: "/files/" + encodeURI(src), target: "_blank", rel: "noopener" },
+      el("img", { src: "/files/" + encodeURI(src), loading: "lazy", alt: "" }))))));
+  kids.push(el("div", { class: "hint", text: "Folder: " + r.folder }));
+  $("#imDetail").replaceChildren(...kids);
+}
+setInterval(() => { if (!$("#importPanel").hidden) loadImports(); }, 5000);
+
 
 /* outputs */
 const IMG_PRESETS = ["album cover, ", "gig poster, ", "video thumbnail, ", "stage backdrop, ", "concept art, "];

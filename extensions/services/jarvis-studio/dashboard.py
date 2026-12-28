@@ -38,6 +38,7 @@ from studio import jobqueue
 from studio.video import explainer
 from studio.books import build as book_build
 from studio.books import project as books
+from studio import importer
 from studio.video.common import VIDEO_OUT, vaapi_ok
 from studio.config import (safe_name, ACESTEP_DIR, BASIC_PITCH, MOSS_DIR, OUT_ROOT, STEMDECK_URL,
                            out_dir)
@@ -181,7 +182,8 @@ WORKFLOWS = {
         a["video"], a.get("style") or "bottom", bool(a.get("burn", True)), a.get("language") or None)),
 }
 
-ROOTS = {"music": OUT_ROOT, "video": VIDEO_OUT, "books": books.BOOKS_OUT}
+ROOTS = {"music": OUT_ROOT, "video": VIDEO_OUT, "books": books.BOOKS_OUT,
+         "imports": importer.ingest.IMPORTS_OUT}
 # Paths may contain spaces (song titles); they end at a newline or a " (" note.
 PATH_RE = re.compile("(?:" + "|".join(re.escape(str(r)) for r in ROOTS.values()) +
                      r")/[^\n]+?\.(?:mp4|wav|mp3|png|jpg|pdf|mid|lrc|txt|aup3|ardour|otio|srt)\b")
@@ -491,6 +493,10 @@ async def api_book(request):
     keep = {k: b.get(k) for k in ("title", "kind", "brief", "audience", "author", "trim", "paper", "style", "plan",
                                    "characters", "approved", "approved_at", "status", "target_words", "listing",
                                    "dedication", "built")}
+    keep["brand"], keep["template"] = b.get("brand") or "", b.get("template") or ""
+    if b["kind"] in ("novel", "ebook"):
+        from studio.books.templates import resolve
+        keep["look"] = resolve(b)["name"]
     keep["status_text"] = books.STATUS_TEXT.get(b.get("status"), "")
     keep["label"] = books.KINDS[b["kind"]]["label"]
     return ok(book=keep, rows=rows, puzzles=puzzles, files=files, folder=_rel(books.book_dir(b["title"])))
@@ -533,6 +539,9 @@ async def api_book_action(request):
     elif action == "remove_puzzle":
         books.add_puzzles(title, None, remove=int(d.get("n", 0)))
         msg = "Puzzle removed."
+    elif action == "look":
+        b = books.set_plan(title, brand_kit=d.get("brand_kit") or "", template=d.get("template") or "")
+        msg = "Saved the look. Build again to see it in the files."
     elif action == "build":
         b = books.load(title)
         fm = book_build.formats_for(b, d.get("formats") or None)
@@ -658,6 +667,216 @@ def _store(name: str, data: bytes) -> Path:
 async def api_photos(request):
     import anyio
     return ok(await anyio.to_thread.run_sync(list_photos))
+
+
+MAX_IMPORT_UPLOAD = 500 * 1024 * 1024
+
+
+async def api_imports(request):
+    jobs = [j for j in jobqueue.list_jobs(40) if j["kind"] in ("import", "clips", "jarvis_draft")]
+    outs = {"everything": "Everything: ebook, lead magnet, show notes, marketing pack", **importer.ALL_OUTPUTS}
+    return ok(imports=importer.list_imports(), jobs=jobs[:10], folder=str(importer.ingest.IMPORTS_OUT),
+              outputs=outs, later={})
+
+
+async def api_import(request):
+    d, pkg, meta = importer.load(request.query_params.get("name", ""))
+    secs = [{"id": s["id"], "heading": s["heading"], "ref": importer._ref_text(s["ref"], True),
+             "words": len(s["text"].split()), "text": s["text"]} for s in pkg["sections"]]
+    root = importer.ingest.IMPORTS_OUT.resolve()
+    imgs = ["imports/" + str((d / i["file"]).resolve().relative_to(root)) for i in pkg.get("images", [])[:24]]
+    proposals = {}
+    for o, p in meta.get("proposals", {}).items():
+        if o in meta.get("books", {}):
+            continue
+        proposals[o] = {"label": importer.ALL_OUTPUTS[o], "proposal": p, "outline_text": "\n".join(
+            f"{i}. {x['title']}" + (f" — {x['summary']}" if x["summary"] else "")
+            + f" [sources: {importer._compact(x['sources'])}]" for i, x in enumerate(p["outline"], 1))}
+    drafts = {}
+    for k, label in importer.DOCS.items():
+        dr = dict(meta.get("drafts", {}).get(k) or {})
+        if dr:
+            dr["files"] = ["imports/" + str((d / f).resolve().relative_to(root)) for f in dr.get("files", [])
+                           if (d / f).exists()]
+            dr["preview"] = next((f for f in dr["files"] if f.endswith(".html")), None)
+            dr["clips_cut"] = [{**c, "file": "imports/" + str((d / c["file"]).resolve().relative_to(root))}
+                               for c in dr.get("clips_cut", []) if (d / c["file"]).exists()]
+            if k == "marketing_pack":
+                try:
+                    dr["clip_count"] = len(json.loads((d / "outputs/marketing-pack/draft.json").read_text()).get("clips") or [])
+                except (OSError, ValueError):
+                    dr["clip_count"] = 0
+        drafts[k] = {"label": label, **dr}
+    return ok(name=d.name, title=pkg["title"], source=pkg["source"], metadata=pkg["metadata"], drafts=drafts,
+              stats=pkg["stats"], warnings=pkg.get("warnings", []), sections=secs, images=imgs,
+              status=importer.overall(meta), status_text=importer.status_line(meta), parts=importer.parts(meta),
+              output=meta.get("output", "ebook"), proposals=proposals, books=meta.get("books", {}),
+              all_outputs=importer.ALL_OUTPUTS, folder=str(d))
+
+
+async def api_import_add(request):
+    data = await body(request)
+    src = importer.check_source(str(data.get("source", "")))
+    outs = importer.outputs_from(data.get("output"))
+    auto = bool(data["auto_draft"]) if "auto_draft" in data else len(outs) > 1
+    title = (data.get("title") or "").strip() or None
+    language = (data.get("language") or "").strip()[:20] or None
+    if language and not re.fullmatch(r"[A-Za-z_+, -]+", language):
+        raise ValueError("Language: a code like en, fr or eng+fra")
+    job = jobqueue.add("import", title or (src if src.startswith("http") else src.rsplit("/", 1)[-1])[:80],
+                       {"source": src, "output": outs, "title": title, "language": language,
+                        "via": "dashboard", "auto_draft": auto}, via="dashboard")
+    audit("import_add", source=src, output=",".join(outs), auto_draft=auto)
+    return ok(message="Importing… " + jobqueue.summary(job).split("\n")[0]
+              + (" Jarvis drafts each part when it's in." if auto else ""), job=job["id"])
+
+
+async def api_import_upload(request):
+    # Multipart, so no JSON check; the X-Jarvis header still blocks other websites.
+    if request.headers.get("x-jarvis") != "1":
+        raise PermissionError("missing X-Jarvis header")
+    from studio.design import UPLOADS_HOST
+    form = await request.form(max_files=1, max_part_size=MAX_IMPORT_UPLOAD)
+    item = form.get("file")
+    if item is None or not getattr(item, "filename", ""):
+        raise ValueError("No file sent")
+    ext = Path(item.filename).suffix.lower()
+    if ext not in {".pdf", ".docx"} | importer.ingest.MEDIA_EXT:
+        raise ValueError("Upload a PDF, Word (.docx), audio or video file")
+    folder = UPLOADS_HOST / "imports"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{safe_name(Path(item.filename).stem)[:80] or 'upload'}{ext}"
+    n = 2
+    while dest.exists():
+        dest = folder / f"{safe_name(Path(item.filename).stem)[:80]}-{n}{ext}"
+        n += 1
+    with dest.open("wb") as f:
+        while chunk := await item.read(1 << 20):
+            f.write(chunk)
+    audit("import_upload", file=dest.name)
+    return ok(path=str(dest), message=f"Uploaded {item.filename}")
+
+
+async def api_import_action(request):
+    data = await body(request)
+    name, action = data.get("name", ""), data.get("action")
+    if action == "approve":
+        b = importer.approve(name, (data.get("title") or "").strip() or None, output=data.get("output") or None)
+        audit("import_approve", name=name, book=b["title"], output=data.get("output"))
+        return ok(message=f"Approved: the book '{b['title']}' is ready for Jarvis to write.", book=b["title"])
+    if action == "cut_clips":
+        from studio import clipcut  # noqa: F401  (registers the job kind)
+        d, pkg, meta = importer.load(name)
+        if "marketing_pack" not in meta.get("drafts", {}):
+            raise ValueError("No marketing pack yet.")
+        aspects = data.get("aspects") or "9:16"
+        job = jobqueue.add("clips", f"{pkg['title'][:60]} clips",
+                           {"name": d.name, "clips": data.get("clips") or None, "aspects": aspects,
+                            "captions": data.get("captions") or "highlight", "hook": True}, via="dashboard")
+        audit("import_cut_clips", name=name, aspects=aspects)
+        return ok(message="Cutting clips… " + jobqueue.summary(job).split("\n")[0])
+    if action == "approve_draft":
+        from studio import repurpose
+        out = importer._output(data.get("output"))
+        repurpose.approve(name, out)
+        audit("import_approve_draft", name=name, output=out)
+        return ok(message=f"{importer.DOCS[out]} approved: ready to use.")
+    if action == "outline":
+        importer.set_outline_text(name, data.get("outline", ""), data.get("output") or None)
+        return ok(message="Outline saved.")
+    if action in ("draft", "draft_all"):
+        from studio import handoff
+        if action == "draft":
+            job = handoff.queue(name, data.get("output", ""), via="dashboard")
+            jobs = [job]
+        else:
+            jobs = handoff.queue_all(name, via="dashboard")
+        audit("import_" + action, name=name, output=data.get("output"))
+        if not jobs:
+            return ok(message="Nothing left to draft.")
+        return ok(message="Jarvis will draft: " + ", ".join(j["title"].split(":")[0] for j in jobs)
+                  + ". A few minutes each; they show up here when done.")
+    raise ValueError("unknown action")
+
+
+async def api_brand(request):
+    from studio import brand
+    from studio.books.templates import TEMPLATES
+    return ok(kits=brand.list_kits(), pairs={k: v[2] for k, v in brand.FONT_PAIRS.items()},
+              templates={k: v[0] for k, v in TEMPLATES.items()}, defaults=brand.DEFAULTS,
+              notes={k["name"]: brand.warnings(k) for k in brand.list_kits()})
+
+
+async def api_brand_save(request):
+    from studio import brand
+    d = await body(request)
+    if d.get("delete"):
+        brand.delete(d.get("name", ""))
+        audit("brand_delete", name=d.get("name"))
+        return ok(message=f"Deleted the brand kit '{d.get('name')}'.")
+    fields = {k: d.get(k) for k in ("author", "tagline", "website", "socials", "about", "fonts", "template")}
+    kit = brand.save(d.get("name", ""), colors=d.get("colors"), cta=d.get("cta"),
+                     make_default=bool(d.get("make_default")), **fields)
+    audit("brand_save", name=kit["name"])
+    w = brand.warnings(kit)
+    return ok(kit=kit, message=f"Saved '{kit['name']}'." + (" " + w[0] if w and "logo" not in w[0] else ""))
+
+
+async def api_brand_logo(request):
+    if request.headers.get("x-jarvis") != "1":
+        raise PermissionError("missing X-Jarvis header")
+    from studio import brand
+    from studio.design import UPLOADS_HOST
+    form = await request.form(max_files=1, max_part_size=8_000_000)
+    item, name, which = form.get("file"), str(form.get("name") or ""), str(form.get("which") or "logo")
+    if which not in ("logo", "logo_light"):
+        raise ValueError("which: logo or logo_light")
+    if item is None or not getattr(item, "filename", ""):
+        raise ValueError("No file sent")
+    ext = Path(item.filename).suffix.lower()
+    if ext not in brand.LOGO_TYPES:
+        raise ValueError("Upload a PNG, JPEG, WebP or SVG logo")
+    folder = UPLOADS_HOST / "brand"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{safe_name(Path(item.filename).stem)[:60] or 'logo'}{ext}"
+    dest.write_bytes(await item.read())
+    kit = brand.save(name, **{which: str(dest)})
+    audit("brand_logo", name=kit["name"], which=which)
+    return ok(kit=kit, message="Logo saved." if which == "logo" else "Light logo saved.")
+
+
+async def api_brand_logo_file(request):
+    from studio import brand
+    kit = brand.load(request.query_params.get("name", ""))
+    which = request.query_params.get("which", "logo")
+    p = Path(kit.get(which) or "") if which in ("logo", "logo_light") else Path()
+    if not p.is_file() or not p.resolve().is_relative_to(brand.BRANDS.resolve()):
+        raise FileNotFoundError("no logo")
+    return FileResponse(p, headers={"Cache-Control": "no-store"})
+
+
+async def api_brand_preview(request):
+    import hashlib
+    import json as _json
+    from studio import brand
+    from studio.books import templates
+    q = request.query_params
+    kit_name, tpl = q.get("kit") or "", q.get("template") or "modern"
+    if tpl not in templates.TEMPLATES:
+        raise ValueError("unknown template")
+    kit = brand.load(kit_name) if kit_name else None
+    key = hashlib.sha1((_json.dumps(kit, sort_keys=True) + tpl).encode()).hexdigest()[:16]
+    cache = brand.BRANDS / ".previews"
+    png = cache / f"{key}.png"
+    if not png.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        for old in sorted(cache.glob("*.png"), key=lambda f: f.stat().st_mtime)[:-40]:
+            old.unlink()
+        import tempfile as _tf
+        from starlette.concurrency import run_in_threadpool
+        with _tf.TemporaryDirectory(dir=cache) as td:
+            await run_in_threadpool(templates.preview, kit_name or None, tpl, png, Path(td))
+    return FileResponse(png, headers={"Cache-Control": "no-store"})
 
 
 async def api_photos_upload(request):
@@ -828,6 +1047,16 @@ routes = [
     Route("/api/book", api_book),
     Route("/api/book/new", api_book_new, methods=["POST"]),
     Route("/api/book/action", api_book_action, methods=["POST"]),
+    Route("/api/imports", api_imports),
+    Route("/api/import", api_import),
+    Route("/api/import/add", api_import_add, methods=["POST"]),
+    Route("/api/import/upload", api_import_upload, methods=["POST"]),
+    Route("/api/import/action", api_import_action, methods=["POST"]),
+    Route("/api/brand", api_brand),
+    Route("/api/brand/save", api_brand_save, methods=["POST"]),
+    Route("/api/brand/logo", api_brand_logo, methods=["POST"]),
+    Route("/api/brand/preview", api_brand_preview),
+    Route("/api/brand/logo-file", api_brand_logo_file),
     Route("/api/photos", api_photos),
     Route("/api/photos/upload", api_photos_upload, methods=["POST"]),
     Route("/api/photos/import", api_photos_import, methods=["POST"]),

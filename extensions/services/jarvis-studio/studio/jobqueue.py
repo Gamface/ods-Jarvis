@@ -139,7 +139,14 @@ def summary(job: dict) -> str:
 
 
 # --- worker (MCP server only) -------------------------------------------------
-KNOWN_KINDS = {"explainer": "Explainer video", "explainer_redo": "Explainer scene redo", "book": "Book"}
+KNOWN_KINDS = {"explainer": "Explainer video", "explainer_redo": "Explainer scene redo", "book": "Book", "import": "Import", "clips": "Clip videos",
+               "jarvis_draft": "Jarvis drafting"}
+# Kinds that run in their own lane (own worker thread), so they don't wait behind renders or block them.
+LANES = {"jarvis": {"jarvis_draft"}}
+
+
+def _lane(kind: str) -> str:
+    return next((name for name, kinds in LANES.items() if kind in kinds), "main")
 
 
 def _run_one(job: dict) -> None:
@@ -178,10 +185,10 @@ def _prune() -> None:
         _path(j["id"]).unlink(missing_ok=True)
 
 
-def _worker() -> None:
+def _worker(lane: str = "main") -> None:
     with _locked():  # jobs that were running when the server stopped
         for j in list_jobs(10_000):
-            if j["status"] == "running":
+            if j["status"] == "running" and _lane(j["kind"]) == lane:
                 j.update(status="failed", finished=_now(), error="interrupted (the studio server restarted)",
                          step="interrupted; run it again to continue (finished scenes are kept)")
                 _write(j)
@@ -189,9 +196,9 @@ def _worker() -> None:
         job = None
         with _locked():
             queued = sorted((j for j in list_jobs(10_000) if j["status"] == "queued"),
-                            key=lambda j: j["created"])
+                            key=lambda j: (j["created"], (j.get("args") or {}).get("seq", 0)))
             for j in queued:
-                if j["kind"] in HANDLERS:
+                if j["kind"] in HANDLERS and _lane(j["kind"]) == lane:
                     j.update(status="running", started=_now(), step="starting")
                     _write(j)
                     job = j
@@ -204,6 +211,8 @@ def _worker() -> None:
 
 
 def start_worker() -> threading.Thread:
+    for lane in LANES:
+        threading.Thread(target=_worker, args=(lane,), name=f"studio-queue-{lane}", daemon=True).start()
     t = threading.Thread(target=_worker, name="studio-queue", daemon=True)
     t.start()
     return t

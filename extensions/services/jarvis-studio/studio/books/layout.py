@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import kdp
+from . import kdp, templates
+from .. import brand
 from .project import KINDS, TRIMS
 
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
@@ -42,8 +43,8 @@ def text_html(text: str) -> str:
         first = lines[0].strip()
         if re.fullmatch(r"(\*\s*){3,}|(-\s*){3,}|#{1}\s*$|~+", first) and len(lines) == 1:
             out.append('<p class="break">* * *</p>')
-        elif first.startswith("### "):
-            out.append(f"<h3>{_inline(first[4:])}</h3>" + (text_html("\n".join(lines[1:])) if lines[1:] else ""))
+        elif re.match(r"#{3,6} ", first):
+            out.append(f"<h3>{_inline(first.lstrip('#').strip())}</h3>" + (text_html("\n".join(lines[1:])) if lines[1:] else ""))
         elif first.startswith("## ") or first.startswith("# "):
             out.append(f"<h2>{_inline(first.lstrip('#').strip())}</h2>" + (text_html("\n".join(lines[1:])) if lines[1:] else ""))
         elif all(re.match(r"\s*[-*•]\s+", ln) for ln in lines):
@@ -66,10 +67,15 @@ def palette(title: str) -> tuple[str, str, str]:
 
 
 def book_colors(book: dict) -> tuple[str, str, str]:
-    """The book's cover colours: cover.colors [background, accent, text] if set, else palette()."""
+    """The book's cover colours: cover.colors [background, accent, text] if set, else the brand kit's
+    primary/accent, else palette()."""
     c = (book.get("cover") or {}).get("colors")
     if isinstance(c, (list, tuple)) and len(c) == 3 and all(re.fullmatch(r"#[0-9a-fA-F]{6}", str(x)) for x in c):
         return tuple(c)
+    kit = brand.for_book(book)
+    if kit:
+        k = brand.colors(kit)
+        return k["primary"], k["accent"], brand.on(k["primary"])
     return palette(book["title"])
 
 
@@ -118,14 +124,16 @@ h1, h2, h3, .label {{ font-family: {head}; }}
 """
 
 
-def _front_matter(book: dict, toc: list | None) -> str:
+def _front_matter(book: dict, toc: list | None, s: dict | None = None) -> str:
     L = book.get("listing", {})
     author = book.get("author") or ""
     import datetime
     year = datetime.date.today().year
-    parts = [f'<section class="front titlepage"><h1>{e(book["title"])}</h1>'
+    custom = templates.title_page(book, s) if s else None
+    parts = [custom or (f'<section class="front titlepage"><h1>{e(book["title"])}</h1>'
              + (f'<div class="sub">{e(L["subtitle"])}</div>' if L.get("subtitle") else "")
-             + (f'<div class="by">{e(author)}</div>' if author else "") + "</section>"]
+             + (f'<div class="by">{e(author)}</div>' if author else "")
+             + (templates.logo_html(s) if s else "") + "</section>")]
     parts.append(f'<section class="front copyright"><p>{e(book["title"])}</p><p>Copyright © {year} '
                  f'{e(author or "the author")}. All rights reserved.</p><p>No part of this book may be reproduced '
                  "without written permission from the author, except for brief quotations in reviews.</p>"
@@ -146,13 +154,14 @@ def prose_html(book: dict, m: dict, toc_pages: dict | None = None, pad_to: int =
     rows = chapter_rows(book)
     want_toc = book["kind"] == "ebook" or len(rows) > 1 and book.get("toc", book["kind"] == "ebook")
     toc = [(r["title"], (toc_pages or {}).get(r["n"])) for r in rows] if want_toc else None
-    body = [_front_matter(book, toc)]
+    s = templates.resolve(book)
+    body = [_front_matter(book, toc, s)]
     for r in rows:
-        body.append(f'<section class="chapter"><span class="label">Chapter {r["n"]}</span>'
-                    f'<h1>{e(r["title"])}</h1><div class="text">{text_html(r["text"])}</div></section>')
+        body.append(templates.chapter(r, s, text_html(r["text"])))
+    body.append(templates.end_pages(book, s, text_html))
     body.append('<div class="blank"></div>' * pad_to)
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><style>{_base_css(book, m, False)}'
-            f'</style></head><body>{"".join(body)}</body></html>')
+            f'{templates.css(book, s, m)}</style></head><body>{"".join(body)}</body></html>')
 
 
 # --- picture book -----------------------------------------------------------------
@@ -336,6 +345,18 @@ def cover_html(book: dict, size: dict, front_pic: Path | None) -> str:
     back_x, spine_x, front_x = 0, b + tw, b + tw + S
     head = FONTS[book["kind"]][1]
     title_font = FONTS["novel"][0] if book["kind"] in ("novel", "ebook") else head
+    st = templates.resolve(book) if book["kind"] in ("novel", "ebook") else None
+    kit = brand.for_book(book)
+    if kit:
+        head, kbody = brand.fonts(kit)
+        title_font = head if st and st["name"] != "classic" else (kbody if book["kind"] in ("novel", "ebook") else head)
+    blogo = brand.logo_img(kit, ".55in", "1.8in", bg)
+    back_logo = (f'<div style="position:absolute;left:{back_x + b + 0.5}in;bottom:{b + 0.55}in">{blogo}</div>'
+                 if blogo else "")
+    xcss, xhtml = templates.cover_extra(book, st, b, bool(front_pic)) if st and kit else ("", "")
+    flogo = brand.logo_img(kit, ".6in", "2in", None if front_pic else bg)
+    front_logo = (f'<div style="position:absolute;left:0;right:{b}in;bottom:{b + 1.25}in;text-align:center">{flogo}</div>'
+                  if flogo and not xhtml and st and st["name"] == "workbook" else "")
     finished = bool(front_pic) and bool((book.get("cover") or {}).get("finished"))
     if finished:   # a finished cover already carries its title and author: show it as it is
         pic = f'<img src="{front_pic.as_uri()}" style="position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover">'
@@ -343,7 +364,7 @@ def cover_html(book: dict, size: dict, front_pic: Path | None) -> str:
         pic = (f'<img src="{front_pic.as_uri()}" style="position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover">'
            f'<div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.55) 0%,rgba(0,0,0,0) 38%,rgba(0,0,0,0) 62%,rgba(0,0,0,.6) 100%)"></div>'
            if front_pic else
-           f'<div style="position:absolute;left:12%;right:12%;top:46%;height:3px;background:{accent}"></div>')
+           ("" if xhtml else f'<div style="position:absolute;left:12%;right:12%;top:46%;height:3px;background:{accent}"></div>'))
     back_text = text_html(L.get("back_text") or "")
     spine = ""
     if size["spine_text"]:
@@ -365,11 +386,11 @@ body {{ margin: 0; width: {W}in; height: {H}in; position: relative; background: 
 .sub {{ display: block; font: italic 400 {13 if tw >= 7 else 12}pt/1.3 {title_font}; margin-top: .35em; }}
 .au {{ position: absolute; left: .55in; right: {0.55 + b}in; bottom: {b + 0.6}in; text-align: center; color: #fff;
   font: 600 14pt {head}; letter-spacing: .14em; text-transform: uppercase; text-shadow: 0 1px 8px rgba(0,0,0,.5); }}
-</style></head><body>
-<div class="back">{back_text}</div>
-<div class="front" style="background:{bg}">{pic}
+{xcss}</style></head><body>
+<div class="back">{back_text}</div>{back_logo}
+<div class="front" style="background:{bg}">{pic}{"" if finished else xhtml}
 {"" if finished else f'<div class="ttl">{e(book["title"])}' + (f'<span class="sub">{e(L["subtitle"])}</span>' if L.get("subtitle") else "") + '</div>'}
-{f'<div class="au">{e(book["author"])}</div>' if book.get("author") and not finished else ""}</div>
+{f'<div class="au">{e(book["author"])}</div>' if book.get("author") and not finished else ""}{"" if finished else front_logo}</div>
 {spine}
 <!-- barcode area (kept clear): {bw} x {bh} in at the back cover's lower right -->
 </body></html>"""
