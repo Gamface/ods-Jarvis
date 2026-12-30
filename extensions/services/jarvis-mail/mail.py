@@ -118,11 +118,11 @@ def service_request(m):
     return "" if re.search(r"\brevised\b", m["subject"], re.I) else "New service request."
 
 
-def judge(mails, ask=ask_ai):
+def judge(mails, ask=ask_ai, rules=RULES, who="from"):
     """[(mail, why)] for the important ones. Raises if the answer doesn't cover every email, so none is lost."""
-    blocks = [f"EMAIL {n}\nFrom: {one_line(m['from'], 150)}\nSubject: {one_line(m['subject'], 200)}\n"
+    blocks = [f"EMAIL {n}\n{who.title()}: {one_line(m[who], 150)}\nSubject: {one_line(m['subject'], 200)}\n"
               f"Text: {one_line(m.get('text') or m.get('snippet'), 1500)}" for n, m in enumerate(mails, 1)]
-    answer = ask([{"role": "system", "content": RULES}, {"role": "user", "content": "\n\n".join(blocks)}])
+    answer = ask([{"role": "system", "content": rules}, {"role": "user", "content": "\n\n".join(blocks)}])
     try:
         rows = json.loads(answer[answer.index("["):answer.rindex("]") + 1])
         found = {int(r["n"]): r for r in rows}

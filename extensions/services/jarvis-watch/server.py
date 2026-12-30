@@ -1,5 +1,5 @@
 """jarvis-watch: lets Jarvis (Hermes) watch public web pages. Checks run here without any AI; when a condition is met
-the user gets one Telegram message and the watch is deleted. MCP needs the bearer token in JARVIS_WATCH_TOKEN."""
+the user gets one Telegram message and the watch is deleted. Also keeps their follow-ups (followups.py). MCP needs the bearer token in JARVIS_WATCH_TOKEN."""
 
 import functools
 import hmac
@@ -12,6 +12,7 @@ import uvicorn
 from mcp.server.fastmcp import FastMCP
 from starlette.responses import Response
 
+import followups
 import watches
 
 TOKEN = os.environ["JARVIS_WATCH_TOKEN"]
@@ -65,6 +66,42 @@ def watch_remove(number: int) -> str:
     return f"Stopped watching {watches.remove(number)['name']}."
 
 
+@mcp.tool(structured_output=False)
+@guarded
+def followup_add(who: str, what: str, days: int = 3, on: str = "", email: str = "") -> str:
+    """Remember something the user is waiting for from someone else ("remind me if Sam hasn't sent the invoice by
+    Friday"). At 9 AM on that day they get a Telegram reminder, and one more a week later. Only when the user asks.
+    days: how many days from today, or on: the exact day as YYYY-MM-DD. email: the person's address if the user gave it
+    or it's known for certain; the reminder then says whether they have written since. It never contacts anyone.
+    Emails the user sent that got no reply are noticed by themselves, so those needn't be added."""
+    i = followups.add(who, what, days, on, email)
+    return f"Saved (number {i['id']}): waiting on {i['who']} for {i['what']}. Reminder on {followups.day(i['due'])} at 9 AM."
+
+
+@mcp.tool(structured_output=False)
+@guarded
+def followup_list() -> str:
+    """What the user is waiting on from other people, with the next reminder day."""
+    return "\n".join(f"{i['id']}. {i['who']}: {i['what']} (since {followups.day(i['since'])}, next reminder {followups.day(i['due'])}"
+                     + (", from a sent email)" if i["message"] else ")") for i in followups.load()["items"]) or "Not waiting on anything."
+
+
+@mcp.tool(structured_output=False)
+@guarded
+def followup_done(number: int) -> str:
+    """Stop reminding about a follow-up, by its number, when the user says it's done or no longer matters."""
+    i = followups.done(number)
+    return f"Done: {i['who']}, {i['what']}."
+
+
+@mcp.tool(structured_output=False)
+@guarded
+def followup_later(number: int, days: int = 3) -> str:
+    """Move a follow-up's reminder to this many days from today, by its number, when the user asks."""
+    i = followups.later(number, days)
+    return f"Next reminder about {i['who']} on {followups.day(i['due'])} at 9 AM."
+
+
 class BearerAuth:
     def __init__(self, app):
         self.app = app
@@ -82,4 +119,5 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     threading.Thread(target=watches.run_forever, daemon=True).start()
+    threading.Thread(target=followups.run_forever, daemon=True).start()
     uvicorn.run(BearerAuth(mcp.streamable_http_app()), host=BIND, port=PORT, log_level="warning")

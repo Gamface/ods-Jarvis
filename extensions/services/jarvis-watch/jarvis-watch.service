@@ -1,5 +1,5 @@
 [Unit]
-Description=Jarvis: web page watcher (MCP on 172.19.0.1:7725), one Telegram message per watch
+Description=Jarvis: web page watcher and follow-up reminders (MCP on 172.19.0.1:7725)
 
 [Service]
 EnvironmentFile=%h/ods/data/jarvis-watch/watch.env
