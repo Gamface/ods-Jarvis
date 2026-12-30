@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis: morning calendar check, 7 AM every day (or when the computer next wakes up)
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
