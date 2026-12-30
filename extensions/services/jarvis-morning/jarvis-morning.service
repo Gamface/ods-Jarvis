@@ -1,0 +1,6 @@
+[Unit]
+Description=Jarvis: morning calendar check (reads Google Calendar through Executor, one Telegram message)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Documents/ODS/jarvis/extensions/services/jarvis-morning/morning.py

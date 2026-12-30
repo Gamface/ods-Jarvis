@@ -1,0 +1,8 @@
+[Unit]
+Description=Jarvis: check for important email every 10 minutes, 7 AM to 10 PM
+
+[Timer]
+OnCalendar=*-*-* 07..21:05/10:00
+
+[Install]
+WantedBy=timers.target

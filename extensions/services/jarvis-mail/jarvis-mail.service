@@ -1,0 +1,6 @@
+[Unit]
+Description=Jarvis: important email alerts (reads Gmail through Executor, messages on Telegram)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Documents/ODS/jarvis/extensions/services/jarvis-mail/mail.py

@@ -1,0 +1,13 @@
+[Unit]
+Description=Jarvis: web page watcher and follow-up reminders (MCP on 172.19.0.1:7725)
+
+[Service]
+EnvironmentFile=%h/ods/data/jarvis-watch/watch.env
+WorkingDirectory=%h/Documents/ODS/jarvis/extensions/services/jarvis-watch
+ExecStart=%h/ods/data/jarvis-watch/venv/bin/python server.py
+Restart=always
+RestartSec=10
+MemoryMax=2G
+
+[Install]
+WantedBy=default.target
