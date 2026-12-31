@@ -1,0 +1,11 @@
+[Unit]
+Description=Jarvis: weekly pay check (reads Gmail through Executor, one Telegram message)
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B %h/Documents/ODS/jarvis/extensions/services/jarvis-pay/pay.py
+# A failed check is tried again; pay.py itself gives up for the week after three.
+Restart=on-failure
+RestartSec=1h
+RestartPreventExitStatus=2
