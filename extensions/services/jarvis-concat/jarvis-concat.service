@@ -1,0 +1,13 @@
+[Unit]
+Description=Jarvis: video editing with Concat (MCP on 172.19.0.1:7726)
+
+[Service]
+EnvironmentFile=%h/ods/data/jarvis-concat/concat.env
+WorkingDirectory=%h/Documents/ODS/jarvis/extensions/services/jarvis-concat
+ExecStart=%h/ods/data/jarvis-concat/venv/bin/python -B server.py
+Restart=always
+RestartSec=10
+MemoryMax=6G
+
+[Install]
+WantedBy=default.target
