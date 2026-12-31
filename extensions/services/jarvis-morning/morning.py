@@ -27,13 +27,13 @@ class CalendarError(Exception):
         self.sign_in = sign_in
 
 
-def read_calendar():
+def read_calendar(start="today", days=DAYS):
     env = dict(os.environ)
     for line in EXECUTOR_ENV.read_text().splitlines():
         if "=" in line and not line.startswith("#"):
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip()
-    ask = {"from": "today", "days": DAYS, "timeZone": ZONE}
+    ask = {"from": start, "days": days, "timeZone": ZONE}
     try:
         r = subprocess.run([EXECUTOR, "call", 'tools["google-calendar"].agenda', "--input", json.dumps(ask)],
                            env=env, capture_output=True, text=True, timeout=90)

@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis: weekly pay check, Friday 9 AM (or when the computer next wakes up)
+
+[Timer]
+OnCalendar=Fri *-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
